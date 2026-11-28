@@ -43,7 +43,7 @@
  * — this module never touches passwords, seeds or keys.
  */
 import { ethers } from 'ethers';
-import { getChain } from './chains';
+import { getChain, getChainDisplayName } from './chains';
 import { getProvider } from './balances';
 import { recordBroadcastTx } from './localHistory';
 import type { AdminTokenEntry } from './adminSync';
@@ -106,7 +106,7 @@ export function resolvePoolToken(
 export function getPoolQuoteToken(chainId: string = POOL_CHAIN_ID): PoolToken {
   const chain = getChain(chainId);
   const address = chain.exitStablecoinAddress;
-  if (!address) throw new Error(`No exit stablecoin is registered for ${chain.name}.`);
+  if (!address) throw new Error(`No exit stablecoin is available on ${getChainDisplayName(chain)} yet.`);
   return { address, symbol: chain.exitStablecoin, decimals: chain.nativeDecimals };
 }
 

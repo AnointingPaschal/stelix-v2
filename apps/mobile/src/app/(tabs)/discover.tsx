@@ -37,7 +37,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Flame, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TrendingUp, X } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { fmtPct, fmtPrice } from '../../lib/format';
@@ -55,6 +55,9 @@ import {
   type DiscoverToken,
 } from '../../lib/discover';
 import { tokenDetailRoute } from '../../lib/tokenResolve';
+import { useApp } from '../../store/AppContext';
+import { registryHiddenKeys } from '../../lib/adminSync';
+import { loadHiddenTokens } from '../../lib/importToken';
 import { EmptyState, Skeleton } from '../../components/ui';
 import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
@@ -130,6 +133,7 @@ function DiscoverSkeletonRows({ count = 8 }: { count?: number }) {
 }
 
 export default function Discover() {
+  const { address: walletAddress, adminTokens } = useApp();
   const [tab, setTab] = useState<DiscoverTab>('trending');
   const [chainFilter, setChainFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
@@ -148,6 +152,28 @@ export default function Discover() {
   const [maxAgeMs, setMaxAgeMs] = useState<number | null>(null);
   const [newOnly, setNewOnly] = useState(false);
   const [dexFilter, setDexFilter] = useState<string | null>(null);
+
+  // Hidden tokens (registry-hidden + hidden on this device) never
+  // appear in Discover — not in tabs, not in search results. The
+  // registry set comes from the sync; the local set is re-read on
+  // every focus, so a Hide on Home takes effect when coming back.
+  const [localHiddenKeys, setLocalHiddenKeys] = useState<Set<string>>(new Set());
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      void loadHiddenTokens(walletAddress).then((hidden) => {
+        if (!cancelled) setLocalHiddenKeys(hidden);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [walletAddress]),
+  );
+  const hiddenKeys = useMemo(() => {
+    const keys = registryHiddenKeys(adminTokens);
+    for (const k of localHiddenKeys) keys.add(k);
+    return keys;
+  }, [adminTokens, localHiddenKeys]);
   const reqId = useRef(0);
   const pageRef = useRef(1);
   const hasMoreRef = useRef(false);
@@ -284,9 +310,10 @@ export default function Discover() {
       dexId: dexFilter,
       chainId: chainFilter,
       query: debouncedQuery || undefined,
+      hiddenKeys,
     });
     return sortDiscoverTokens(filtered, sort ?? TAB_DEFAULT_SORT[tab]);
-  }, [tokens, minLiq, minVol, minMc, maxAgeMs, newOnly, dexFilter, chainFilter, debouncedQuery, sort, tab]);
+  }, [tokens, minLiq, minVol, minMc, maxAgeMs, newOnly, dexFilter, chainFilter, debouncedQuery, sort, tab, hiddenKeys]);
 
   const showsFdvMc = useMemo(() => visible.some((t) => t.marketCapSource === 'fdv'), [visible]);
 
@@ -332,7 +359,7 @@ export default function Discover() {
         ? 'No new pairs here yet'
         : 'No trending tokens here';
   const emptyBody = debouncedQuery
-    ? 'Try a different symbol, name or contract address.'
+    ? 'Try a different symbol or name.'
     : activeFilterCount > 0
       ? 'Try loosening the filters — nothing in this list passes them.'
       : error
@@ -431,7 +458,7 @@ export default function Discover() {
           <Search size={16} color={COLORS.textMuted} />
           <TextInput
             style={styles.search}
-            placeholder="Search symbol, name or contract address…"
+            placeholder="Search by name or symbol…"
             placeholderTextColor={COLORS.textMuted}
             value={query}
             onChangeText={setQuery}

@@ -36,7 +36,7 @@
  * domains (Arc 26, Ethereum 0, Base 6, Polygon PoS 7, Plasma 33).
  */
 import { ethers } from 'ethers';
-import { getChain, isChainUsable, type ChainConfig } from './chains';
+import { getChain, getChainDisplayName, isChainUsable, type ChainConfig } from './chains';
 import { getProvider } from './balances';
 
 /** Circle challenge signing is gated OFF: the Circle API key is still
@@ -93,7 +93,7 @@ export interface CctpChain {
 export const CCTP_CHAINS: Record<string, CctpChain> = {
   'arc-mainnet': {
     id: 'arc-mainnet',
-    name: 'Arc Mainnet',
+    name: 'Arc',
     chainId: 5042,
     domain: 26,
     usdcAddress: '0x3600000000000000000000000000000000000000',
@@ -218,7 +218,7 @@ export function buildReceiveMessageCalldata(message: string, attestation: string
 
 function usdcContract(chainId: string, runner: ethers.ContractRunner): ethers.Contract {
   const cctp = getCctpChain(chainId);
-  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChain(chainId).name}.`);
+  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChainDisplayName(getChain(chainId))}.`);
   return new ethers.Contract(cctp.usdcAddress, ERC20_CCTP_ABI, runner);
 }
 
@@ -229,7 +229,7 @@ function messengerContract(signer: ethers.Signer): ethers.Contract {
 /** Native USDC balance of an address on a supported chain (6 decimals). */
 export async function getUsdcBalance(chainId: string, owner: string): Promise<bigint> {
   const cctp = getCctpChain(chainId);
-  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChain(chainId).name}.`);
+  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChainDisplayName(getChain(chainId))}.`);
   if (!ethers.isAddress(owner)) throw new CctpError('Not a valid address.');
   const token = new ethers.Contract(cctp.usdcAddress, ERC20_CCTP_ABI, getProvider(getChain(chainId)));
   return (await token.balanceOf(owner)) as bigint;
@@ -245,7 +245,7 @@ export async function approveUsdcIfNeeded(
   amountRaw: bigint,
 ): Promise<string | null> {
   const cctp = getCctpChain(chainId);
-  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChain(chainId).name}.`);
+  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChainDisplayName(getChain(chainId))}.`);
   const from = await signer.getAddress();
   const token = usdcContract(chainId, signer);
   const allowance = (await token.allowance(from, CCTP_V2_ADDRESSES.tokenMessenger)) as bigint;
@@ -286,7 +286,7 @@ export async function burnUsdc(
   args: DepositForBurnArgs,
 ): Promise<BurnResult> {
   const cctp = getCctpChain(sourceChainId);
-  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChain(sourceChainId).name}.`);
+  if (!cctp) throw new CctpError(`USDC bridging is not supported on ${getChainDisplayName(getChain(sourceChainId))}.`);
   if (args.amountRaw <= 0n) throw new CctpError('Bridge amount must be greater than 0.');
   if (args.burnToken.toLowerCase() !== cctp.usdcAddress.toLowerCase()) {
     throw new CctpError('Only native USDC can be bridged.');
@@ -318,9 +318,9 @@ export async function mintUsdc(
   attestation: string,
 ): Promise<MintResult> {
   if (!getCctpChain(destinationChainId)) {
-    throw new CctpError(`USDC bridging is not supported on ${getChain(destinationChainId).name}.`);
+    throw new CctpError(`USDC bridging is not supported on ${getChainDisplayName(getChain(destinationChainId))}.`);
   }
-  if (!message || !attestation) throw new CctpError('Message and attestation are required to mint.');
+  if (!message || !attestation) throw new CctpError('The confirmation needed to collect is missing. Try again.');
   const transmitter = new ethers.Contract(
     CCTP_V2_ADDRESSES.messageTransmitter,
     MESSAGE_TRANSMITTER_V2_ABI,
@@ -451,8 +451,8 @@ export async function pollAttestation(args: {
     let res: { ok: boolean; status: number; json: () => Promise<unknown> };
     try {
       res = await doFetch(url);
-    } catch (e) {
-      throw new CctpError(`Attestation check failed: ${e instanceof Error ? e.message : 'network error'}`);
+    } catch {
+      throw new CctpError('Could not check whether your USDC is ready to collect. Try again.');
     }
     if (res.ok || res.status === 404) {
       const body = res.ok ? await res.json().catch(() => null) : null;
@@ -461,7 +461,7 @@ export async function pollAttestation(args: {
     }
     if (Date.now() - started >= timeout) {
       throw new CctpError(
-        'Circle has not attested this burn yet. The USDC is burned on the source chain — keep the burn transaction hash from History and try collecting again later.',
+        'Your USDC is not ready to collect yet. Keep this transaction in History and try collecting again later.',
       );
     }
     await sleep(interval);

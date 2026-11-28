@@ -5,8 +5,9 @@
 // GUARDRAIL: on-chain truth is NEVER editable — address, chain and
 // decimals are not in this module at all. Only the registry display
 // changes here: display name, display symbol, verified, featured, sort
-// order and logo. A name/symbol edit only changes what the app shows;
-// the on-chain token is untouched.
+// order, logo and hidden. A name/symbol edit only changes what the app
+// shows; the on-chain token is untouched. A hidden token stays in the
+// registry — hidden only hides it from the app's My Assets.
 //
 // Sort order is plain digits only — the same rule as launchTerms.ts:
 // scientific notation ("1e+3") is rejected, never silently converted.
@@ -56,4 +57,13 @@ export function normalizeDisplaySymbol(value: string): string | null {
   const v = value.trim().toUpperCase()
   if (v.length === 0 || v.length > 32) return null
   return v
+}
+
+/** Hidden flag: 0/1 as a number, or a boolean (the admin checkbox
+ *  sends a boolean). Null for anything else — 2, 'yes', '1', null and
+ *  other junk are rejected, never silently coerced. */
+export function parseHidden(value: unknown): 0 | 1 | null {
+  if (value === 0 || value === false) return 0
+  if (value === 1 || value === true) return 1
+  return null
 }

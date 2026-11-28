@@ -16,9 +16,13 @@ import { TokenLogo } from './TokenLogo';
 export function TokenRow({
   token,
   onPress,
+  onLongPress,
 }: {
   token: TokenBalance;
   onPress: () => void;
+  /** Long-press a My Assets row to hide the token (Home passes this;
+   *  Discover / Vault rows leave it unset). */
+  onLongPress?: () => void;
 }) {
   // P&L vs 24h ago, from the token's live 24h change (never invented:
   // change24h null — or no live price — shows "—").
@@ -26,7 +30,7 @@ export function TokenRow({
   const change = token.change24h ?? null;
   const pnl = token.price === null ? null : calcPnl(value, change);
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}>
       <TokenLogo chainId={token.chainId} address={token.address} symbol={token.symbol} size={44} logoUrl={token.logoUrl} />
       <View style={styles.mid}>
         <View style={styles.nameRow}>

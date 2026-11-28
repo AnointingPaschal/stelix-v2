@@ -532,6 +532,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         logoUrl: t.logoUrl,
         verified: t.verified,
         sortOrder: t.sortOrder,
+        // Hidden rows ride along so fetchBalances can exclude them —
+        // the filter lives in balances.ts, not here.
+        hidden: t.hidden,
       }));
       const res = await fetchBalances(chain.id, chainAddress, imported, registry);
       // Balances come back with locked: 0 (the RPC layer does not know
@@ -582,8 +585,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setTokens((prev) =>
         prev.map((t) => ({ ...t, locked: locked[`${t.chainId}:${t.symbol}`] ?? 0 })),
       );
-    } catch (e) {
-      setVaultNote(e instanceof Error ? e.message : String(e));
+    } catch {
+      setVaultNote('Could not load your locks right now. Try again.');
       setLocks([]);
     }
   }, [address, chain.id, chain.vaultContract, tokens]);

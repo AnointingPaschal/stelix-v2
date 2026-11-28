@@ -171,15 +171,20 @@ async function saveHiddenTokens(hidden: Set<string>, ownerAddress?: string): Pro
   await kvSet(hiddenTokensKey(ownerAddress), JSON.stringify([...hidden]));
 }
 
-/** Record a token as hidden (toggled off). Returns the updated set. */
+/** Record a token as hidden (toggled off). Returns the updated set.
+ *  `meta` (symbol/name/decimals/logo) is saved alongside when given,
+ *  so the Hidden list in the import screen can show the token and
+ *  offer Unhide after its row is gone from the imported list. */
 export async function hideToken(
   chainId: string,
   address: string,
   ownerAddress?: string,
+  meta?: HiddenTokenMeta | null,
 ): Promise<Set<string>> {
   const hidden = await loadHiddenTokens(ownerAddress);
   hidden.add(hiddenTokenKey(chainId, address));
   await saveHiddenTokens(hidden, ownerAddress);
+  if (meta) await saveHiddenTokenMeta(meta, ownerAddress);
   return hidden;
 }
 
@@ -192,7 +197,97 @@ export async function unhideToken(
   const hidden = await loadHiddenTokens(ownerAddress);
   hidden.delete(hiddenTokenKey(chainId, address));
   await saveHiddenTokens(hidden, ownerAddress);
+  await removeHiddenTokenMeta(chainId, address, ownerAddress);
   return hidden;
+}
+
+// ---------------------------------------------------------------------------
+// Hidden-token metadata — what the Unhide list shows.
+// ---------------------------------------------------------------------------
+
+/** Display details saved when a token is hidden, so it can be listed
+ *  (and unhidden) after its row is removed from the imported list.
+ *  `decimals` is null for search hits whose metadata was never
+ *  resolved — the Unhide flow resolves it on-chain before re-adding. */
+export interface HiddenTokenMeta {
+  chainId: string;
+  address: string;
+  symbol: string;
+  name: string;
+  decimals: number | null;
+  logoUrl?: string | null;
+}
+
+export const HIDDEN_TOKEN_META_KEY_PREFIX = 'stelix_hidden_token_meta_v1';
+
+function hiddenTokenMetaKey(ownerAddress?: string): string {
+  return ownerAddress
+    ? `${HIDDEN_TOKEN_META_KEY_PREFIX}:${ownerAddress.toLowerCase()}`
+    : HIDDEN_TOKEN_META_KEY_PREFIX;
+}
+
+function parseHiddenTokenMetas(raw: string | null): HiddenTokenMeta[] {
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    const out: HiddenTokenMeta[] = [];
+    for (const m of parsed as unknown[]) {
+      if (
+        typeof m === 'object' && m !== null &&
+        typeof (m as { chainId?: unknown }).chainId === 'string' &&
+        typeof (m as { address?: unknown }).address === 'string' &&
+        typeof (m as { symbol?: unknown }).symbol === 'string'
+      ) {
+        const meta = m as Record<string, unknown>;
+        out.push({
+          chainId: meta.chainId as string,
+          address: meta.address as string,
+          symbol: meta.symbol as string,
+          name: typeof meta.name === 'string' ? meta.name : (meta.symbol as string),
+          decimals: typeof meta.decimals === 'number' ? meta.decimals : null,
+          logoUrl: typeof meta.logoUrl === 'string' ? meta.logoUrl : null,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Saved display details for every locally hidden token, or [] when
+ *  none were ever hidden (or storage is malformed). Never throws. */
+export async function loadHiddenTokenMetas(ownerAddress?: string): Promise<HiddenTokenMeta[]> {
+  try {
+    return parseHiddenTokenMetas(await kvGet(hiddenTokenMetaKey(ownerAddress)));
+  } catch {
+    return [];
+  }
+}
+
+async function saveHiddenTokenMetas(metas: HiddenTokenMeta[], ownerAddress?: string): Promise<void> {
+  await kvSet(hiddenTokenMetaKey(ownerAddress), JSON.stringify(metas));
+}
+
+/** Save (upsert) one hidden token's display details. */
+export async function saveHiddenTokenMeta(meta: HiddenTokenMeta, ownerAddress?: string): Promise<void> {
+  const metas = await loadHiddenTokenMetas(ownerAddress);
+  const key = hiddenTokenKey(meta.chainId, meta.address);
+  const next = metas.filter((m) => hiddenTokenKey(m.chainId, m.address) !== key);
+  next.push(meta);
+  await saveHiddenTokenMetas(next, ownerAddress);
+}
+
+/** Drop one token's saved display details (on Unhide). */
+export async function removeHiddenTokenMeta(
+  chainId: string,
+  address: string,
+  ownerAddress?: string,
+): Promise<void> {
+  const metas = await loadHiddenTokenMetas(ownerAddress);
+  const key = hiddenTokenKey(chainId, address);
+  const next = metas.filter((m) => hiddenTokenKey(m.chainId, m.address) !== key);
+  if (next.length !== metas.length) await saveHiddenTokenMetas(next, ownerAddress);
 }
 
 /** Persistence behind a visibility toggle, injected so this module
@@ -214,6 +309,10 @@ export interface ToggleTokenDeps {
  * - OFF: removes it from the imported list AND records it in the
  *   per-wallet hidden set, so auto-discovery cannot re-add it on the
  *   next refresh. `token` (full row) is required when turning ON.
+ *   When turning OFF, pass `token` too when its details are known
+ *   (import screen rows, My Assets rows): the details are saved as
+ *   hidden-token metadata so the Hidden list can show the token and
+ *   offer Unhide. A null token on OFF still hides (metadata unknown).
  * Derived rows (default stables, registry tokens) are never passed
  * here — they are not in the imported list, so they cannot be toggled
  * off; the screen disables their toggle instead.
@@ -232,6 +331,13 @@ export async function setTokenVisibility(opts: {
     await unhideToken(opts.chainId, opts.address, opts.ownerAddress);
   } else {
     await opts.deps.removeImportedToken(opts.chainId, opts.address, opts.ownerAddress);
-    await hideToken(opts.chainId, opts.address, opts.ownerAddress);
+    await hideToken(opts.chainId, opts.address, opts.ownerAddress, opts.token ? {
+      chainId: opts.chainId,
+      address: opts.address,
+      symbol: opts.token.symbol,
+      name: opts.token.name,
+      decimals: opts.token.decimals,
+      logoUrl: opts.token.logoUrl ?? null,
+    } : null);
   }
 }

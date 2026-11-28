@@ -24,7 +24,7 @@
  *     a fake swap — until a router is registered in ROUTER_ADDRESSES.
  */
 import { ethers } from 'ethers';
-import { EVM_NATIVE_RPC_DECIMALS, getChain, VAULT_DEFAULTS } from './chains';
+import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, VAULT_DEFAULTS } from './chains';
 import { getProvider } from './balances';
 import { recordBroadcastTx } from './localHistory';
 
@@ -206,12 +206,7 @@ export async function getSwapQuote(req: SwapQuoteRequest): Promise<SwapQuote> {
   if (oneInch) return oneInch;
   const pcs = await quotePancakeSwap(req, slippageBps);
   if (pcs) return pcs;
-  const reasons: string[] = [];
-  if (!getOneInchApiKey()) reasons.push('no 1inch API key (EXPO_PUBLIC_ONEINCH_API_KEY not set)');
-  else reasons.push('1inch quote failed or returned no amount');
-  if (req.chainId !== 'bnb') reasons.push('no on-chain router quote wired for this chain (PancakeSwap fallback is BNB only)');
-  else reasons.push('PancakeSwap router quote failed (pair may not exist)');
-  throw new SwapQuoteUnavailableError(`No live swap quote available: ${reasons.join('; ')}. No swap was executed.`);
+  throw new SwapQuoteUnavailableError('No live swap quote is available right now. No swap was executed.');
 }
 
 export interface SwapExecutionResult {
@@ -255,7 +250,7 @@ export async function executeSwap(
   const chain = getChain(quote.chainId);
   if (chain.kind !== 'evm' || chain.chainId === null) {
     throw new SwapExecutionUnavailableError(
-      `${chain.name} swaps are not wired — this chain has no EVM DEX execution path. No swap was executed.`,
+      `${getChainDisplayName(chain)} swaps are not available. No swap was made.`,
     );
   }
   if (Date.now() - quote.quotedAt > 5 * 60_000) {
@@ -267,15 +262,12 @@ export async function executeSwap(
   // refused swap never asks for (or needs) a signature.
   if (chain.id === 'arc-mainnet') {
     throw new SwapExecutionUnavailableError(
-      'Arc swap execution is unavailable — no DEX router address has been verified on Arc yet ' +
-        '(explorer.arc.io). ' +
-        'No swap was executed. BNB swaps are live via PancakeSwap.',
+      'Swaps are not available on Arc yet. No swap was made. BNB swaps are available via PancakeSwap.',
     );
   }
   if (chain.id !== 'bnb' && !getOneInchApiKey()) {
     throw new SwapExecutionUnavailableError(
-      `No DEX router is confirmed for ${chain.name} and no 1inch API key is set ` +
-        '(EXPO_PUBLIC_ONEINCH_API_KEY). Swap execution is unavailable on this chain. No swap was executed.',
+      'Swap execution is unavailable on this chain. No swap was made.',
     );
   }
   const fromAddress = await signer.getAddress();
@@ -441,8 +433,7 @@ async function executeOneInchSwap(
   const apiKey = getOneInchApiKey();
   if (!apiKey) {
     throw new SwapExecutionUnavailableError(
-      `No DEX router is confirmed for ${getChain(quote.chainId).name} and no 1inch API key is set ` +
-        '(EXPO_PUBLIC_ONEINCH_API_KEY). Swap execution is unavailable on this chain. No swap was executed.',
+      'Swap execution is unavailable on this chain. No swap was made.',
     );
   }
   const url =
@@ -455,12 +446,12 @@ async function executeOneInchSwap(
   try {
     const res = await fetch(url, { signal: ctrl.signal, headers: { Authorization: `Bearer ${apiKey}` } });
     if (!res.ok) {
-      throw new SwapExecutionUnavailableError(`1inch swap failed (HTTP ${res.status}). No swap was executed.`);
+      throw new SwapExecutionUnavailableError('The swap could not be completed. No swap was made.');
     }
     const json = await res.json();
     const txData = json?.tx;
     if (!txData?.to || typeof txData.data !== 'string') {
-      throw new SwapExecutionUnavailableError('1inch returned no swap transaction. No swap was executed.');
+      throw new SwapExecutionUnavailableError('The swap could not be completed. No swap was made.');
     }
     const sent = await signer.sendTransaction({
       to: txData.to as string,

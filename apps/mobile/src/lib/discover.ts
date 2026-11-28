@@ -66,7 +66,7 @@
  * No secrets, no keys. Pure helpers are unit-testable with an injected
  * fetch implementation.
  */
-import { getChain, isChainActive, USABLE_CHAINS } from './chains';
+import { getChain, getChainDisplayName, isChainActive, USABLE_CHAINS } from './chains';
 import { normalizeChainId } from './tokenLogos';
 import type { TokenMarketData } from './prices';
 import { fetchTokenMarketData } from './prices';
@@ -120,6 +120,12 @@ export interface DiscoverFilters {
   dexId?: string | null;
   chainId?: string | 'all' | null;
   query?: string;
+  /** `chainId:address` keys (lowercase address) to exclude — the
+   *  hidden registry rows plus the device's locally hidden tokens.
+   *  The caller builds the set (see lib/adminSync.ts
+   *  registryHiddenKeys + lib/importToken.ts loadHiddenTokens);
+   *  this filter only compares keys, so it stays pure. */
+  hiddenKeys?: Set<string> | null;
 }
 
 type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
@@ -163,7 +169,7 @@ function num(v: unknown): number | null {
  *  only (a coming-soon chain has no prices or pairs to discover). */
 export const DISCOVER_CHAINS: { id: string; label: string }[] = USABLE_CHAINS.map((c) => ({
   id: c.id,
-  label: c.id === 'bnb' ? 'BNB' : c.name,
+  label: c.id === 'bnb' ? 'BNB' : getChainDisplayName(c),
 }));
 
 /** GeckoTerminal network slugs for the Stelix chains (from chains.ts). */
@@ -378,6 +384,7 @@ export function applyDiscoverFilters(
   const q = (filters.query ?? '').trim().toLowerCase();
   return tokens.filter((t) => {
     if (!isChainActive(t.chainId)) return false;
+    if (filters.hiddenKeys && filters.hiddenKeys.has(`${t.chainId}:${t.address.toLowerCase()}`)) return false;
     if (filters.chainId && filters.chainId !== 'all' && t.chainId !== filters.chainId) return false;
     if (filters.dexId && t.dexId !== filters.dexId) return false;
     if (filters.minLiquidityUsd != null && (t.liquidityUsd ?? 0) < filters.minLiquidityUsd) return false;
@@ -509,7 +516,7 @@ async function fetchGeckoPools(
   fetchImpl: FetchImpl,
 ): Promise<DiscoverToken[]> {
   const res = await fetchWithTimeout(url, fetchImpl);
-  if (!res.ok) throw new Error(`GeckoTerminal returned HTTP ${res.status}.`);
+  if (!res.ok) throw new Error('Trending data is unavailable right now.');
   const json = await res.json();
   const pools: GeckoPoolLike[] = Array.isArray(json?.data) ? json.data : [];
   return pools.map(mapGeckoPool).filter((t) => t.symbol && t.address);
@@ -567,7 +574,7 @@ async function fetchTrendingPools(
   fetchImpl: FetchImpl,
 ): Promise<DiscoverToken[]> {
   const per = await fetchPerNetworkPools('trending_pools', chainId, 1, fetchImpl);
-  if (per.allFailed) throw new Error('GeckoTerminal trending pools failed on every network.');
+  if (per.allFailed) throw new Error('Trending tokens are unavailable right now.');
   return per.tokens;
 }
 
@@ -579,7 +586,7 @@ async function fetchNewPools(
   fetchImpl: FetchImpl,
 ): Promise<DiscoverToken[]> {
   const per = await fetchPerNetworkPools('new_pools', chainId, 1, fetchImpl);
-  if (per.allFailed) throw new Error('GeckoTerminal new pools failed on every network.');
+  if (per.allFailed) throw new Error('New pairs are unavailable right now.');
   return per.tokens;
 }
 
@@ -594,7 +601,7 @@ async function fetchBoostedTokens(
   fetchImpl: FetchImpl,
 ): Promise<DiscoverToken[]> {
   const res = await fetchWithTimeout('https://api.dexscreener.com/token-boosts/top/v1', fetchImpl);
-  if (!res.ok) throw new Error(`DexScreener boosts returned HTTP ${res.status}.`);
+  if (!res.ok) throw new Error('Trending tokens are unavailable right now.');
   const json = await res.json();
   const boosts: DexScreenerBoost[] = Array.isArray(json) ? json : [];
   const seeds: DiscoverToken[] = boosts.slice(0, limit).map((b) => ({
@@ -642,7 +649,7 @@ export async function fetchTokenProfilesNew(
       return {
         tokens: [],
         source: 'unavailable',
-        error: `DexScreener profiles returned HTTP ${res.status}.`,
+        error: 'Token details are unavailable right now.',
         updatedAt: Date.now(),
       };
     }
@@ -680,7 +687,7 @@ export async function fetchTokenProfilesNew(
     return {
       tokens: [],
       source: 'unavailable',
-      error: `DexScreener profiles failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: 'Token details are unavailable right now.',
       updatedAt: Date.now(),
     };
   }
@@ -780,7 +787,7 @@ export async function fetchAlphaPage(
       `https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing?start=${start}&limit=${CMC_ALPHA_PAGE_SIZE}&sortBy=market_cap&sortType=desc&convert=USD&tagSlugs=binance-alpha`,
       fetchImpl,
     );
-    if (!res.ok) throw new Error(`CoinMarketCap returned HTTP ${res.status}.`);
+    if (!res.ok) throw new Error('BSC Alpha tokens are unavailable right now.');
     const json = await res.json();
     const list: CmcAlphaListing[] = Array.isArray(json?.data?.cryptoCurrencyList)
       ? json.data.cryptoCurrencyList
@@ -791,7 +798,7 @@ export async function fetchAlphaPage(
         tokens: [],
         hasMore: false,
         source: 'unavailable',
-        error: 'BSC Alpha tokens are unavailable right now — no data was fabricated.',
+        error: 'BSC Alpha tokens are unavailable right now.',
         updatedAt: Date.now(),
       };
     }
@@ -811,7 +818,7 @@ export async function fetchAlphaPage(
       tokens: [],
       hasMore: false,
       source: 'unavailable',
-      error: `BSC Alpha failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: 'BSC Alpha tokens are unavailable right now.',
       updatedAt: Date.now(),
     };
   }
@@ -886,7 +893,7 @@ export async function fetchDiscoverPage(
       tokens: [],
       hasMore: false,
       source: 'unavailable',
-      error: `Discover failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: 'Tokens are unavailable right now.',
       updatedAt: Date.now(),
     };
   }
@@ -971,14 +978,20 @@ export async function fetchDiscoverTab(
     return {
       tokens: [],
       source: 'unavailable',
-      error: `Discover failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: 'Tokens are unavailable right now.',
       updatedAt: Date.now(),
     };
   }
 }
 
-/** Search live pairs by symbol, name or token address (DexScreener). */
-export async function searchTokens(query: string, limit = 20): Promise<DiscoverResult> {
+/** Search live pairs by symbol, name or token address (DexScreener).
+ *  `hiddenKeys` (optional `chainId:address` set) drops hidden tokens
+ *  from the results — registry-hidden and locally hidden alike. */
+export async function searchTokens(
+  query: string,
+  limit = 20,
+  hiddenKeys?: Set<string> | null,
+): Promise<DiscoverResult> {
   const q = query.trim();
   if (!q) return { tokens: [], source: 'dexscreener', error: null, updatedAt: Date.now() };
   try {
@@ -986,7 +999,7 @@ export async function searchTokens(query: string, limit = 20): Promise<DiscoverR
       `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`,
     );
     if (!res.ok) {
-      return { tokens: [], source: 'unavailable', error: `DexScreener search returned HTTP ${res.status}.`, updatedAt: Date.now() };
+      return { tokens: [], source: 'unavailable', error: 'Search is unavailable right now.', updatedAt: Date.now() };
     }
     const json = await res.json();
     const pairs: DexScreenerPairLike[] = Array.isArray(json?.pairs) ? json.pairs : [];
@@ -995,13 +1008,15 @@ export async function searchTokens(query: string, limit = 20): Promise<DiscoverR
         .map(mapDexScreenerPair)
         // Search is global upstream — keep active-chain rows only.
         .filter((t) => t.symbol && t.address && isChainActive(t.chainId)),
-    ).slice(0, limit);
+    )
+      .filter((t) => !hiddenKeys || !hiddenKeys.has(`${t.chainId}:${t.address.toLowerCase()}`))
+      .slice(0, limit);
     return { tokens, source: 'dexscreener', error: null, updatedAt: Date.now() };
   } catch (e) {
     return {
       tokens: [],
       source: 'unavailable',
-      error: `DexScreener search failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: 'Search is unavailable right now.',
       updatedAt: Date.now(),
     };
   }

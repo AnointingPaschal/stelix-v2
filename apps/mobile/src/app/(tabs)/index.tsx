@@ -25,10 +25,12 @@ import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
 import { fmtNum, fmtPct, fmtPrice, fmtUsd, shortAddress } from '../../lib/format';
 import { loadWatchlist, resolveWatchlistEntries, type WatchlistEntry } from '../../lib/watchlist';
-import { calcPortfolioPnl, sortMyAssets, visibleTokens } from '../../lib/balances';
+import { addImportedToken, calcPortfolioPnl, removeImportedToken, sortMyAssets, visibleTokens, type TokenBalance } from '../../lib/balances';
+import { setTokenVisibility } from '../../lib/importToken';
 import { tokenDetailRoute } from '../../lib/tokenResolve';
 import { visibleAnnouncements } from '../../lib/adminSync';
 import {
+  BottomSheet,
   Btn,
   Card,
   Chip,
@@ -41,7 +43,7 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
 
 export default function Home() {
-  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, networkMode } = useApp();
+  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -50,6 +52,11 @@ export default function Home() {
   const [refreshing, setRefreshing] = useState(false);
   const [showSpam, setShowSpam] = useState(false);
   const [hidden, setHidden] = useState(false);
+  /** Token awaiting hide confirmation (long-press a My Assets row).
+   *  Null = no sheet open. A token with an active lock opens the
+   *  sheet in blocked mode instead — it stays visible while locked. */
+  const [hideTarget, setHideTarget] = useState<TokenBalance | null>(null);
+  const [hiding, setHiding] = useState(false);
   // Watchlist (starred on Token Detail): resolved on every focus, so a
   // star added on the detail page shows here when the user comes back.
   // The old star wrote to storage and no screen ever listed it.
@@ -95,6 +102,46 @@ export default function Home() {
       await refreshAll();
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  /** Long-press a My Assets row to hide it. Display-only: nothing
+   *  moves, burns or locks — the token just stops showing, and it
+   *  can be brought back from Import Token → Hidden tokens. The
+   *  native asset is never hidden, and a token with an active lock
+   *  stays visible while locked. Opens the confirm sheet; the actual
+   *  hide runs in confirmHide. */
+  function hideAsset(t: TokenBalance) {
+    if (!t.address) return;
+    setHideTarget(t);
+  }
+
+  async function confirmHide() {
+    const t = hideTarget;
+    if (!t || hiding) return;
+    setHiding(true);
+    try {
+      await setTokenVisibility({
+        chainId: t.chainId,
+        address: t.address,
+        token: {
+          chainId: t.chainId,
+          address: t.address,
+          symbol: t.symbol,
+          name: t.name,
+          decimals: t.decimals,
+          logoUrl: t.logoUrl ?? null,
+        },
+        visible: false,
+        ownerAddress: walletAddress,
+        deps: { addImportedToken, removeImportedToken },
+      });
+      await refreshBalances();
+      setHideTarget(null);
+    } catch {
+      // Best-effort: the row stays if hiding failed.
+    } finally {
+      setHiding(false);
     }
   }
 
@@ -147,8 +194,6 @@ export default function Home() {
           <Text style={styles.balance} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{bal(total)}</Text>
           <View style={styles.pillsRow}>
             <Chip label={chain.nativeSymbol} tone="navy" />
-            {chain.testnet ? <Chip label="Testnet" tone="amber" /> : null}
-            {networkMode !== null ? <Chip label={networkMode === 'testnet' ? 'Testnet mode' : 'Mainnet mode'} tone="navy" /> : null}
           </View>
           <View style={styles.divider} />
           <View style={styles.pnlRow}>
@@ -227,6 +272,7 @@ export default function Home() {
             key={`${t.chainId}:${t.address || t.symbol}`}
             token={t}
             onPress={() => router.push(tokenDetailRoute(t))}
+            onLongPress={() => hideAsset(t)}
           />
         ))
       )}
@@ -278,6 +324,32 @@ export default function Home() {
           ))}
         </>
       ) : null}
+
+      <BottomSheet
+        visible={hideTarget !== null}
+        onClose={() => setHideTarget(null)}
+        title={hideTarget ? `Hide ${hideTarget.symbol}?` : 'Hide token'}
+      >
+        {hideTarget ? (
+          <View>
+            <Text style={styles.sheetText}>
+              {hideTarget.locked > 0
+                ? `${hideTarget.symbol} has an active lock — it stays visible while locked.`
+                : `${hideTarget.symbol} will disappear from My Assets. Nothing moves — bring it back from Import Token → Hidden tokens.`}
+            </Text>
+            <View style={styles.sheetBtns}>
+              {hideTarget.locked > 0 ? (
+                <Btn label="Close" onPress={() => setHideTarget(null)} style={styles.sheetBtn} />
+              ) : (
+                <>
+                  <Btn label="Cancel" variant="ghost" onPress={() => setHideTarget(null)} style={styles.sheetBtn} />
+                  <Btn label={hiding ? 'Hiding…' : 'Hide'} variant="danger" onPress={() => void confirmHide()} disabled={hiding} style={styles.sheetBtn} />
+                </>
+              )}
+            </View>
+          </View>
+        ) : null}
+      </BottomSheet>
     </ScrollView>
   );
 }
@@ -343,6 +415,9 @@ const styles = StyleSheet.create({
   portfolio: { padding: 14 },
   root: { backgroundColor: COLORS.bg, flex: 1 },
   spamToggle: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700', marginTop: 12, textAlign: 'center' },
+  sheetBtn: { flex: 1 },
+  sheetBtns: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  sheetText: { color: COLORS.text, fontSize: 14, lineHeight: 20 },
   split: { alignItems: 'center', flexDirection: 'row', gap: 12, marginBottom: 8, marginTop: 10 },
   splitCol: { flex: 1, minWidth: 0 },
   splitLabel: { color: COLORS.textOnNavyMuted, fontSize: 11 },

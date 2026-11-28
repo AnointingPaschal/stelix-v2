@@ -28,7 +28,7 @@
  *   Restored 2026-11-27 (all chains active again).
  */
 import { ethers } from 'ethers';
-import { EVM_NATIVE_RPC_DECIMALS, getChain, type ChainConfig } from './chains';
+import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, type ChainConfig } from './chains';
 import { fetchDexScreenerToken, fetchMajorPrices } from './prices';
 import { fetchSolanaBalances } from './solana';
 import { getExplorerApiKeyAsync } from './history';
@@ -108,12 +108,36 @@ export interface RegistryTokenInput {
   logoUrl?: string | null;
   verified: boolean;
   sortOrder: number;
+  /** True when the admin hid this token — it must not appear in any
+   *  wallet list. Absent = visible (older callers / payloads). */
+  hidden?: boolean;
+}
+
+/** Drop every row whose address+chain matches a HIDDEN registry row.
+ *  Registry-hidden wins over imported and discovered rows alike: a
+ *  discovered holding for a hidden registry address never reappears
+ *  (including one already persisted as an import before it was
+ *  hidden). Pure, unit-tested. */
+export function excludeRegistryHiddenTokens<T extends { chainId: string; address: string }>(
+  tokens: T[],
+  registry: RegistryTokenInput[],
+): T[] {
+  const hidden = new Set(
+    registry
+      .filter((r) => r.hidden === true)
+      .map((r) => `${r.chainId}:${r.address.toLowerCase()}`),
+  );
+  if (hidden.size === 0) return tokens;
+  return tokens.filter((t) => !t.address || !hidden.has(`${t.chainId}:${t.address.toLowerCase()}`));
 }
 
 /** Merge the admin registry into the user's imported tokens for one chain.
- *  Every registry token for the chain appears in My Assets — in the
- *  admin's order — and a token the user also imported is shown once,
+ *  Every VISIBLE registry token for the chain appears in My Assets — in
+ *  the admin's order — and a token the user also imported is shown once,
  *  with the registry's (verified) name, symbol, decimals and logo.
+ *  A HIDDEN registry token never appears: its registry row is skipped,
+ *  and an imported row for the same address is dropped too, so the
+ *  hidden token cannot leak back in through the user's own import.
  *  User-imported tokens that are not in the registry follow, in their
  *  saved order. Pure function, unit-tested. */
 export function mergeRegistryTokens(
@@ -123,7 +147,7 @@ export function mergeRegistryTokens(
 ): ImportedToken[] {
   const byAddress = new Map<string, ImportedToken>();
   const orderedRegistry = [...registry]
-    .filter((r) => r.chainId === chainId)
+    .filter((r) => r.chainId === chainId && r.hidden !== true)
     .sort((a, b) => a.sortOrder - b.sortOrder);
   for (const r of orderedRegistry) {
     byAddress.set(r.address.toLowerCase(), {
@@ -137,9 +161,15 @@ export function mergeRegistryTokens(
       sortOrder: r.sortOrder,
     });
   }
+  const hiddenKeys = new Set(
+    registry
+      .filter((r) => r.chainId === chainId && r.hidden === true)
+      .map((r) => r.address.toLowerCase()),
+  );
   for (const t of imported) {
     if (t.chainId !== chainId) continue;
     const key = t.address.toLowerCase();
+    if (hiddenKeys.has(key)) continue;
     if (!byAddress.has(key)) byAddress.set(key, t);
   }
   return [...byAddress.values()];
@@ -868,14 +898,14 @@ export async function fetchBalances(
       const ordered = sortMyAssets(tokens, chain);
       const totalUsd = ordered.reduce((s, t) => s + (t.priceUsd !== null ? t.balance * t.priceUsd : 0), 0);
       return { chain, address, tokens: ordered, totalUsd, loading: false, error: null, updatedAt: Date.now() };
-    } catch (e) {
+    } catch {
       return {
         chain,
         address,
         tokens: [],
         totalUsd: 0,
         loading: false,
-        error: `Could not read Solana balances from ${chain.rpcUrl}: ${e instanceof Error ? e.message : String(e)}`,
+        error: 'Could not read Solana balances. Please try again.',
         updatedAt: startedAt,
       };
     }
@@ -903,11 +933,21 @@ export async function fetchBalances(
     (d) => !isTokenHidden(hidden, d.chainId, d.address),
   );
   const allImported = mergeDiscoveredTokens(withStables, discovered, chain.id);
+  // Visibility filter — the single list-building choke point for My
+  // Assets: a locally hidden token (long-press Hide on Home, or
+  // toggled off in Import Token) and a registry-hidden token are
+  // both dropped here, whatever path produced the row (registry
+  // merge, default stable, imported, or discovered — including a
+  // discovered row already persisted as an import before it was
+  // hidden). The native asset (address '') is never hidden.
+  const visibleImported = excludeRegistryHiddenTokens(allImported, registryTokens ?? []).filter(
+    (t) => !t.address || !isTokenHidden(hidden, t.chainId, t.address),
+  );
   // Persist newly discovered tokens in the per-wallet imported list so
   // they survive reloads and can be toggled off in the import modal.
   // Registry rows and default stables are NOT persisted — they are
   // derived on every load from the registry / chain config.
-  const newlyDiscovered = allImported.filter(
+  const newlyDiscovered = visibleImported.filter(
     (t) =>
       t.discovered &&
       !rawImported.some(
@@ -921,18 +961,18 @@ export async function fetchBalances(
       // Best-effort: the rows are still shown this load.
     }
   }
-  const importedList = allImported;
+  const importedList = visibleImported;
   let native: TokenBalance;
   try {
     native = await fetchNativeBalance(chain, provider, address, nativeAssetVerified(registryTokens ?? [], chain));
-  } catch (e) {
+  } catch {
     return {
       chain,
       address,
       tokens: [],
       totalUsd: 0,
       loading: false,
-      error: `Could not read ${chain.name} balance from ${chain.rpcUrl} (tried ${getRpcUrls(chain).join(', ')}): ${e instanceof Error ? e.message : String(e)}`,
+      error: `Could not read ${getChainDisplayName(chain)} balances. Please try again.`,
       updatedAt: startedAt,
     };
   }

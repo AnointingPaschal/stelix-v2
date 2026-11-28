@@ -15,7 +15,7 @@ import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
 import { fetchCandles, fetchTokenMarketData, type Candle } from '../../lib/prices';
 import { fmtDateTime, fmtNum, fmtPrice, fmtUsd, timeLeft } from '../../lib/format';
-import { getChain, getVaultDeploymentStatus } from '../../lib/chains';
+import { getChain, getChainDisplayName, getVaultDeploymentStatus } from '../../lib/chains';
 import { getSignerForChain } from '../../lib/signer';
 import {
   breakPenaltyTokens,
@@ -134,9 +134,9 @@ export default function LockDetail() {
         title: `Confirm ${label}`,
         actionLabel,
         fromAddress: address,
-        toAddress: vault.deployed ? vault.address : 'Vault not deployed on this chain',
-        toLabel: 'StelixVault contract',
-        network: `${chain.name}${chain.testnet ? ' (testnet)' : ''}`,
+        toAddress: vault.deployed ? vault.address : '—',
+        toLabel: 'Vault',
+        network: getChainDisplayName(chain, availableChains),
         rows,
         warning,
         explorerBase: chain.explorerUrl,
@@ -319,7 +319,7 @@ export default function LockDetail() {
       </Pressable>
       <Text style={styles.title}>{lock.id}</Text>
       <Text style={styles.sub}>
-        {fmtNum(lock.amountRemaining)} {lock.tokenSymbol} · {chain.name} · {lock.status.replace('-', ' ')}
+        {fmtNum(lock.amountRemaining)} {lock.tokenSymbol} · {getChainDisplayName(chain, availableChains)} · {lock.status.replace('-', ' ')}
       </Text>
 
       <Card dark style={styles.valueCard}>
@@ -390,8 +390,7 @@ export default function LockDetail() {
         <Term label="Auto-sell" value={lock.autoSell ? `On — ${chain.exitStablecoinLabel}` : 'Off — unlock to wallet'} />
         <Term label="Slippage" value={`${lock.slippageBps / 100}%`} />
         <Term label="Minimum receive" value={fmtUsd(lock.minReceiveUsd)} />
-        <Term label="Contract" value={(() => { const s = getVaultDeploymentStatus(lock.chainId); return s.deployed ? s.address : 'Not deployed yet'; })()} />
-        <Term label="Tx hash" value={lock.txHash ? `${lock.txHash.slice(0, 12)}…${lock.txHash.slice(-6)}` : '—'} />
+        <Term label="Vault" value={(() => { const s = getVaultDeploymentStatus(lock.chainId); return s.deployed ? 'Live' : 'Not available yet'; })()} />
         <Text style={styles.sentence}>{lockSummarySentence(lock, chain.exitStablecoinLabel)}</Text>
       </Card>
 
@@ -430,7 +429,7 @@ export default function LockDetail() {
             // Copies the receipt text — the old Alert.alert was a no-op
             // on web, so the button looked dead.
             void Clipboard.setStringAsync(
-              `Stelix lock ${lock.id} · ${fmtNum(lock.amount)} ${lock.tokenSymbol} · ${chain.name} · unlocks ${new Date(lock.unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${lock.txHash ? ` · tx ${lock.txHash}` : ''}`,
+              `Stelix lock ${lock.id} · ${fmtNum(lock.amount)} ${lock.tokenSymbol} · ${getChainDisplayName(chain, availableChains)} · unlocks ${new Date(lock.unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${lock.txHash ? ` · tx ${lock.txHash}` : ''}`,
             ).then(() => {
               setCopiedReceipt(true);
               setTimeout(() => setCopiedReceipt(false), 2000);

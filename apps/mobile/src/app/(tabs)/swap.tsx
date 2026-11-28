@@ -44,6 +44,7 @@ import {
   type SwapQuote,
 } from '../../lib/swap';
 import { getSignerForChain } from '../../lib/signer';
+import { getChainDisplayName } from '../../lib/chains';
 import { mergeSwapTokens, swapButtonState, type SwapToken } from '../../lib/swapTokens';
 import { BottomSheet, Btn, Card } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
@@ -59,7 +60,7 @@ type MarketMap = Record<string, { price: number | null; change24h: number | null
 
 export default function Swap() {
   const params = useLocalSearchParams<{ from?: string; to?: string }>();
-  const { tokens, chain, address, settings, addTx, refreshBalances, adminFees } = useApp();
+  const { tokens, chain, address, settings, addTx, refreshBalances, adminFees, availableChains } = useApp();
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isWide = width >= 768;
@@ -267,10 +268,10 @@ export default function Swap() {
           const native = merged.find((x) => x.address === '');
           const nativePrice = native?.price ?? market[native?.symbol ?? '']?.price ?? null;
           setFee(await estimateSwapFee(q, address, nativePrice));
-        } catch (e) {
+        } catch {
           setLiveQuote(null);
           setQuoteStatus('unavailable');
-          setQuoteError(e instanceof Error ? e.message : 'No live quote available.');
+          setQuoteError('No live quote available.');
           setFee(null);
         }
       })();
@@ -304,7 +305,7 @@ export default function Swap() {
         return `${fromToken.symbol} → ${toToken.symbol}`;
       }
     }
-    if (chain.id === 'arc') return 'No route — no DEX router wired for Arc swaps yet';
+    if (chain.id === 'arc') return 'No route — swaps are not available on Arc yet';
     return `${fromToken.symbol} → ${chain.dex.split(' ')[0]} → ${toToken.symbol}`;
   }, [fromToken, toToken, chain, merged]);
 
@@ -312,7 +313,7 @@ export default function Swap() {
     chain.kind !== 'evm'
       ? 'Swaps not available on Solana'
       : chain.id === 'arc'
-        ? 'Swaps unavailable on Arc — no router verified'
+        ? 'Swaps are not available on Arc yet'
         : null;
 
   const btn = swapButtonState({
@@ -350,8 +351,8 @@ export default function Swap() {
     if (chainSwapNote) {
       setFormError(
         chain.id === 'arc'
-          ? 'Arc swaps are unavailable — no DEX router is wired for Arc swaps yet. BNB swaps are live via PancakeSwap.'
-          : 'Swap execution is wired for EVM chains only. No swap was executed.',
+          ? 'Swaps are not available on Arc yet. BNB swaps are available via PancakeSwap.'
+          : 'Swaps are not available on this network. No swap was made.',
       );
       return;
     }
@@ -395,9 +396,9 @@ export default function Swap() {
           title: 'Confirm Swap',
           actionLabel: 'Sign & Send Swap',
           fromAddress: address,
-          toAddress: chain.id === 'bnb' ? PANCAKESWAP_V2_ROUTER : 'Set when the swap is built',
-          toLabel: chain.id === 'bnb' ? 'PancakeSwap V2 router' : 'Swap route',
-          network: `${chain.name}`,
+          toAddress: chain.id === 'bnb' ? PANCAKESWAP_V2_ROUTER : '—',
+          toLabel: chain.id === 'bnb' ? 'PancakeSwap' : 'Swap route',
+          network: getChainDisplayName(chain, availableChains),
           rows: [
             { label: 'You pay', value: `${fmtNum(amt, 4)} ${fromToken.symbol}` },
             { label: 'You receive (est.)', value: `${fmtNum(q.amountOutHuman, 4)} ${toToken.symbol}` },
@@ -414,19 +415,17 @@ export default function Swap() {
                   ? `${liveFee.feeNative} ${chain.nativeSymbol}${liveFee.feeUsd !== null ? ` (≈ ${fmtUsd(liveFee.feeUsd)})` : ''}`
                   : 'Estimated at signing',
             },
-            { label: 'Quote source', value: q.source === 'pancakeswap' ? 'PancakeSwap V2 (on-chain)' : '1inch' },
+            { label: 'Quote source', value: q.source === 'pancakeswap' ? 'PancakeSwap V2' : '1inch' },
           ],
           warning:
             liveFee === null && chain.id === 'bnb'
-              ? 'Network fee could not be estimated — the router will show the fee before the transaction is sent.'
+              ? 'Network fee could not be estimated — you will see the fee before you approve the transaction.'
               : null,
           explorerBase: chain.explorerUrl,
         },
       });
-    } catch (e) {
-      setFormError(
-        e instanceof Error ? e.message : 'No live swap quote is available right now — nothing was executed.',
-      );
+    } catch {
+      setFormError('No live swap quote is available right now — nothing was executed.');
     } finally {
       setExecuting(false);
     }
@@ -455,7 +454,7 @@ export default function Swap() {
       amount: q.amountOutHuman,
       amountRaw: q.amountOut,
       usd: estimate?.usd ?? null,
-      note: `Swapped ${fmtNum(amt)} ${fromToken.symbol} → ${fmtNum(q.amountOutHuman)} ${toToken.symbol} on ${chain.name}`,
+      note: `Swapped ${fmtNum(amt)} ${fromToken.symbol} → ${fmtNum(q.amountOutHuman)} ${toToken.symbol} on ${getChainDisplayName(chain, availableChains)}`,
       at: Date.now(),
       status: 'confirmed',
       isSpam: false,

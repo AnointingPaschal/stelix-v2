@@ -261,7 +261,7 @@ export const CHAINS: ChainConfig[] = [
     explorerApiUrl: 'https://api.etherscan.io/api',
     dexScreenerChainId: 'ethereum',
     geckoTerminalNetwork: 'eth',
-    dex: 'Mainnet aggregator',
+    dex: 'Aggregator',
     vaultContract: null,
     status: 'live',
     active: true,
@@ -421,6 +421,36 @@ export function getChainByEvmId(chainId: number): ChainConfig | null {
   return CHAINS.find((c) => c.chainId === chainId) ?? null;
 }
 
+/** Strip a trailing network-type suffix from a chain display name:
+ *  "Arc Mainnet" -> "Arc", "BNB Testnet" -> "BNB",
+ *  "Arc (testnet)" -> "Arc". Names without such a suffix
+ *  ("Base Sepolia", "BNB Smart Chain") are returned unchanged. */
+export function stripNetworkTypeSuffix(name: string): string {
+  return name
+    .replace(/\s*\(\s*(?:mainnet|testnet)\s*\)\s*$/i, '')
+    .replace(/\s+(?:mainnet|testnet)\s*$/i, '')
+    .trim();
+}
+
+/** The user-facing chain name: the registry name with the
+ *  network-type suffix stripped — the app never shows
+ *  "mainnet" / "testnet" to the user. `chains` is the list the
+ *  name is shown alongside (pass the merged available chains
+ *  when known); when stripping would leave two chains with the
+ *  identical name (e.g. Arc on both networks), the numeric chain
+ *  id disambiguates: "Arc (5042)" vs "Arc (5042002)". Chain ids
+ *  are neutral numbers, not network-type words. */
+export function getChainDisplayName(
+  chain: Pick<ChainConfig, 'id' | 'name' | 'chainId'>,
+  chains?: readonly Pick<ChainConfig, 'id' | 'name' | 'chainId'>[],
+): string {
+  const base = stripNetworkTypeSuffix(chain.name);
+  const list = chains ?? CHAINS;
+  const collides = list.some((c) => c.id !== chain.id && stripNetworkTypeSuffix(c.name) === base);
+  if (!collides || typeof chain.chainId !== 'number') return base;
+  return `${base} (${chain.chainId})`;
+}
+
 /** Stelix fee / guard defaults from the spec (admin-configurable in production). */
 export const VAULT_DEFAULTS = {
   slippageBps: 150, // 1.5% default slippage
@@ -438,7 +468,7 @@ export const VAULT_DEFAULTS = {
 // ---------------------------------------------------------------------------
 
 export const VAULT_NOT_DEPLOYED_MESSAGE =
-  'Not deployed on this chain yet — deploy required';
+  'Locking is not available on this chain yet';
 
 export const VAULT_ADDRESSES: Record<string, string | null> = {
   'arc-mainnet': null,
@@ -473,8 +503,7 @@ export function requireVaultAddress(chainId: string): string {
   const status = getVaultDeploymentStatus(chainId);
   if (!status.deployed) {
     throw new Error(
-      `${VAULT_NOT_DEPLOYED_MESSAGE} (${getChain(chainId).name}). ` +
-        'Locks on this chain are unavailable until StelixVault is deployed and registered here.',
+      `${VAULT_NOT_DEPLOYED_MESSAGE} (${getChainDisplayName(getChain(chainId))}).`,
     );
   }
   return status.address;
@@ -489,7 +518,7 @@ export function requireVaultAddress(chainId: string): string {
 // ---------------------------------------------------------------------------
 
 export const LAUNCHPAD_NOT_DEPLOYED_MESSAGE =
-  'Launchpad contracts are not deployed on Arc yet';
+  'Token sales are not available on Arc yet';
 
 export const TOKEN_FACTORY_ADDRESSES: Record<string, string | null> = {
   'arc-mainnet': null,
@@ -530,8 +559,8 @@ export function requireLaunchpadAddress(chainId: string): string {
   const status = getLaunchpadDeploymentStatus(chainId);
   if (!status.deployed) {
     throw new Error(
-      `${LAUNCHPAD_NOT_DEPLOYED_MESSAGE} (${getChain(chainId).name}). ` +
-        'Launches go live once the launchpad contracts are deployed on Arc.',
+      `${LAUNCHPAD_NOT_DEPLOYED_MESSAGE} (${getChainDisplayName(getChain(chainId))}). ` +
+        'Launches go live once token sales open on Arc.',
     );
   }
   return status.launchpad;
@@ -541,8 +570,8 @@ export function requireTokenFactoryAddress(chainId: string): string {
   const status = getLaunchpadDeploymentStatus(chainId);
   if (!status.deployed) {
     throw new Error(
-      `${LAUNCHPAD_NOT_DEPLOYED_MESSAGE} (${getChain(chainId).name}). ` +
-        'Token creation goes live once the launchpad contracts are deployed on Arc.',
+      `${LAUNCHPAD_NOT_DEPLOYED_MESSAGE} (${getChainDisplayName(getChain(chainId))}). ` +
+        'Token creation goes live once token sales open on Arc.',
     );
   }
   return status.factory;

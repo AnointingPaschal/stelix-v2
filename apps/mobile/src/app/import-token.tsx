@@ -9,8 +9,13 @@
  *
  *  The chain row at the top drives everything below; it only switches
  *  the chain for this screen, not the wallet's active chain. Derived
- *  rows (default stables, registry tokens) are always on and cannot be
- *  toggled off — their toggle is disabled and says so. */
+ *  rows (default stables, visible registry tokens) are always on and
+ *  cannot be toggled off — their toggle is disabled and says so. A
+ *  token the registry hid never appears here at all (not in search,
+ *  not as an address preview). Tokens hidden on this device — long-
+ *  press Hide on Home, or toggled off here — are listed under
+ *  "Hidden tokens" below when nothing is searched, each with an
+ *  Unhide button that brings it back. */
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { router } from 'expo-router';
@@ -20,24 +25,28 @@ import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { fmtPrice, shortAddress } from '../lib/format';
-import { getChain, isChainUsable, type ChainConfig } from '../lib/chains';
+import { getChain, getChainDisplayName, isChainUsable, type ChainConfig } from '../lib/chains';
 import {
   addImportedToken,
   loadImportedTokens,
   removeImportedToken,
   resolveTokenMetadata,
+  type ImportedToken,
 } from '../lib/balances';
 import {
   detectImportSearchMode,
   hiddenTokenKey,
   isPartialContractAddress,
+  loadHiddenTokenMetas,
+  loadHiddenTokens,
   setTokenVisibility,
+  type HiddenTokenMeta,
   type ImportSearchMode,
 } from '../lib/importToken';
 import { searchTokens, type DiscoverToken } from '../lib/discover';
 import { fetchDexScreenerToken } from '../lib/prices';
 import { fetchFactoryLogo, resolveTokenLogo } from '../lib/tokenLogos';
-import { findRegistryToken } from '../lib/adminSync';
+import { findRegistryToken, isRegistryTokenHidden, registryHiddenKeys } from '../lib/adminSync';
 import { BottomSheet, Btn, Card, ScreenHeader, Skeleton } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 import { BottomNav } from '../components/AppShell';
@@ -94,6 +103,10 @@ export default function ImportTokenScreen() {
   const [previewError, setPreviewError] = useState('');
   const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
   const [alwaysOnKeys, setAlwaysOnKeys] = useState<Set<string>>(new Set());
+  /** Tokens hidden on this device for the selected chain, with the
+   *  display details saved at hide time — the "Hidden tokens" list
+   *  below, each with an Unhide button. */
+  const [hiddenMetas, setHiddenMetas] = useState<HiddenTokenMeta[]>([]);
   const [detail, setDetail] = useState<ImportRow | null>(null);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
@@ -107,7 +120,8 @@ export default function ImportTokenScreen() {
 
   // Active / always-on sets for the selected chain: imported (incl.
   // discovered) rows are toggleable; registry rows and default stables
-  // are derived on every load, so they are always on.
+  // are derived on every load, so they are always on. Registry-HIDDEN
+  // rows are excluded from both sets — they never appear here.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -122,7 +136,7 @@ export default function ImportTokenScreen() {
         // Best-effort: toggles still work, they just start off.
       }
       for (const r of adminTokens) {
-        if (r.chainId === selectedChain.id) {
+        if (r.chainId === selectedChain.id && !r.hidden) {
           const k = hiddenTokenKey(r.chainId, r.address);
           active.add(k);
           always.add(k);
@@ -136,9 +150,29 @@ export default function ImportTokenScreen() {
           always.add(k);
         }
       }
+      // Hidden-on-this-device list for the chain: only tokens that
+      // are actually in the hidden set AND not registry-hidden (a
+      // registry-hidden token stays hidden even after a local Unhide,
+      // so it is never offered here).
+      let metas: HiddenTokenMeta[] = [];
+      try {
+        const [hidden, saved] = await Promise.all([
+          loadHiddenTokens(walletAddress),
+          loadHiddenTokenMetas(walletAddress),
+        ]);
+        metas = saved.filter(
+          (m) =>
+            m.chainId === selectedChain.id &&
+            hidden.has(hiddenTokenKey(m.chainId, m.address)) &&
+            !isRegistryTokenHidden(adminTokens, m.chainId, m.address),
+        );
+      } catch {
+        metas = [];
+      }
       if (!cancelled) {
         setActiveKeys(active);
         setAlwaysOnKeys(always);
+        setHiddenMetas(metas);
       }
     })();
     return () => {
@@ -164,6 +198,13 @@ export default function ImportTokenScreen() {
           fetchDexScreenerToken(sel.id, q).catch(() => null),
         ]);
         if (seq !== seqRef.current) return;
+        // A registry-hidden token can never be activated: say so
+        // instead of showing an Activate button that could not work
+        // (fetchBalances drops hidden registry rows on every load).
+        if (isRegistryTokenHidden(adminTokens, sel.id, q)) {
+          setPreviewError('This token is hidden and cannot be activated.');
+          return;
+        }
         setPreview({
           chainId: sel.id,
           address: q,
@@ -179,7 +220,7 @@ export default function ImportTokenScreen() {
         setPreviewError(
           e instanceof Error && e.message === SOLANA_NOTE
             ? SOLANA_NOTE
-            : `Could not read that contract on ${sel.name} — it may not be a token contract. ${e instanceof Error ? e.message : ''}`,
+            : 'We could not read that token. Check the address and try again.',
         );
       } finally {
         if (seq === seqRef.current) {
@@ -190,7 +231,10 @@ export default function ImportTokenScreen() {
       return;
     }
     try {
-      const res = await searchTokens(q);
+      // Registry-hidden tokens never appear in search results.
+      // Locally hidden tokens DO appear (toggle off = hidden): their
+      // Activate toggle is the other Unhide path.
+      const res = await searchTokens(q, 20, registryHiddenKeys(adminTokens));
       if (seq !== seqRef.current) return;
       if (res.error) {
         setSearchError(res.error);
@@ -204,9 +248,9 @@ export default function ImportTokenScreen() {
             ),
         );
       }
-    } catch (e) {
+    } catch {
       if (seq !== seqRef.current) return;
-      setSearchError(`Search failed: ${e instanceof Error ? e.message : String(e)}`);
+      setSearchError('Search failed. Please try again.');
       setResults([]);
     } finally {
       if (seq === seqRef.current) setSearching(false);
@@ -281,12 +325,43 @@ export default function ImportTokenScreen() {
           deps: TOGGLE_DEPS,
         });
         setActiveKeys((prev) => new Set(prev).add(k));
+        setHiddenMetas((prev) => prev.filter((m) => hiddenTokenKey(m.chainId, m.address) !== k));
         showMsg(`Activated ${symbol} — it will show in My Assets.`);
       } else {
+        // Pass the row's details so the hide is recorded with its
+        // display metadata — the Hidden list below can then show it
+        // and offer Unhide. A search hit has no decimals yet: resolve
+        // them first (best-effort; a failed resolve still hides, just
+        // without saved metadata).
+        let token: ImportedToken | null = null;
+        if (row.decimals !== null) {
+          token = {
+            chainId: row.chainId,
+            address: row.address,
+            symbol: row.symbol,
+            name: row.name,
+            decimals: row.decimals,
+            logoUrl: row.logoUrl,
+          };
+        } else if (selectedChain.kind === 'evm') {
+          try {
+            const meta = await resolveTokenMetadata(selectedChain, row.address);
+            token = {
+              chainId: row.chainId,
+              address: row.address,
+              symbol: meta.symbol,
+              name: meta.name,
+              decimals: meta.decimals,
+              logoUrl: row.logoUrl,
+            };
+          } catch {
+            token = null;
+          }
+        }
         await setTokenVisibility({
           chainId: row.chainId,
           address: row.address,
-          token: null,
+          token,
           visible: false,
           ownerAddress: walletAddress,
           deps: TOGGLE_DEPS,
@@ -296,14 +371,69 @@ export default function ImportTokenScreen() {
           next.delete(k);
           return next;
         });
+        setHiddenMetas((prev) => [
+          ...prev.filter((m) => hiddenTokenKey(m.chainId, m.address) !== k),
+          {
+            chainId: row.chainId,
+            address: row.address,
+            symbol: token?.symbol ?? row.symbol,
+            name: token?.name ?? row.name,
+            decimals: token?.decimals ?? row.decimals,
+            logoUrl: token?.logoUrl ?? row.logoUrl,
+          },
+        ]);
         showMsg(`Hidden ${row.symbol} — it will stay hidden until you activate it again.`);
       }
       if (row.chainId === chain.id) void refreshBalances();
-    } catch (e) {
-      showMsg(
-        `Could not ${active ? 'hide' : 'activate'} ${row.symbol}: ${e instanceof Error ? e.message : String(e)}`,
-        true,
-      );
+    } catch {
+      showMsg(`Could not ${active ? 'hide' : 'activate'} ${row.symbol}. Please try again.`, true);
+    } finally {
+      setTogglingKey(null);
+    }
+  }
+
+  /** Bring a hidden-on-this-device token back: re-add it as an
+   *  import (which clears the hidden record) and refresh balances.
+   *  A search hit saved without decimals gets its metadata resolved
+   *  on-chain first, so the re-added row is complete. Registry-hidden
+   *  tokens never reach this list — unhiding them locally could not
+   *  show them anyway. */
+  async function unhideRow(meta: HiddenTokenMeta) {
+    const k = hiddenTokenKey(meta.chainId, meta.address);
+    if (togglingKey !== null) return;
+    setTogglingKey(k);
+    showMsg('');
+    try {
+      let { symbol, name } = meta;
+      let decimals = meta.decimals;
+      if (decimals === null) {
+        if (selectedChain.kind !== 'evm') throw new Error(SOLANA_NOTE);
+        const resolved = await resolveTokenMetadata(selectedChain, meta.address);
+        symbol = resolved.symbol;
+        name = resolved.name;
+        decimals = resolved.decimals;
+      }
+      await setTokenVisibility({
+        chainId: meta.chainId,
+        address: meta.address,
+        token: {
+          chainId: meta.chainId,
+          address: meta.address,
+          symbol,
+          name,
+          decimals,
+          logoUrl: meta.logoUrl ?? null,
+        },
+        visible: true,
+        ownerAddress: walletAddress,
+        deps: TOGGLE_DEPS,
+      });
+      setHiddenMetas((prev) => prev.filter((m) => hiddenTokenKey(m.chainId, m.address) !== k));
+      setActiveKeys((prev) => new Set(prev).add(k));
+      showMsg(`Unhidden ${symbol} — it will show in My Assets again.`);
+      if (meta.chainId === chain.id) void refreshBalances();
+    } catch {
+      showMsg(`Could not unhide ${meta.symbol}. Please try again.`, true);
     } finally {
       setTogglingKey(null);
     }
@@ -326,7 +456,7 @@ export default function ImportTokenScreen() {
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <ScreenHeader title="Import Token" sub="Search by name, or paste a contract address" onBack={() => router.back()} />
+        <ScreenHeader title="Import Token" sub="Search by name, or paste a token address" onBack={() => router.back()} />
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chainRow}>
           {usableChains.map((c) => {
@@ -342,8 +472,7 @@ export default function ImportTokenScreen() {
                 }}
               >
                 <Text style={[styles.chainChipText, selected && styles.chainChipTextSelected]} numberOfLines={1}>
-                  {c.id === 'bnb' ? 'BNB' : c.name}
-                  {c.testnet ? ' Testnet' : ''}
+                  {c.id === 'bnb' ? 'BNB' : getChainDisplayName(c, usableChains)}
                 </Text>
               </Pressable>
             );
@@ -354,7 +483,7 @@ export default function ImportTokenScreen() {
           <Search size={16} color={COLORS.textMuted} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Search name, symbol, or paste a contract address (0x…)"
+            placeholder="Search name or symbol, or paste a token address (0x…)"
             autoCapitalize="none"
             autoCorrect={false}
             spellCheck={false}
@@ -378,7 +507,35 @@ export default function ImportTokenScreen() {
         ) : null}
 
         {mode === 'empty' ? (
-          <Text style={styles.hint}>Search for a token by name or symbol, or paste its contract address to fetch it exactly.</Text>
+          <Text style={styles.hint}>Search for a token by name or symbol, or paste its token address to fetch it exactly.</Text>
+        ) : null}
+
+        {mode === 'empty' && hiddenMetas.length > 0 ? (
+          <>
+            <Text style={styles.sectionTitle}>Hidden tokens</Text>
+            <Text style={styles.hint}>Hidden on this device only — nothing was moved or burned. Tap Unhide to show one in My Assets again.</Text>
+            {hiddenMetas.map((meta) => {
+              const k = hiddenTokenKey(meta.chainId, meta.address);
+              return (
+                <View key={k} style={styles.row}>
+                  <TokenLogo chainId={meta.chainId} address={meta.address} symbol={meta.symbol} size={38} logoUrl={meta.logoUrl ?? null} fallbackTone="light" />
+                  <View style={styles.rowMid}>
+                    <Text style={styles.rowSymbol} numberOfLines={1}>{meta.symbol}</Text>
+                    <Text style={styles.rowSub} numberOfLines={1}>
+                      {meta.name} · {shortAddress(meta.address)}
+                    </Text>
+                  </View>
+                  <Btn
+                    label={togglingKey === k ? 'Working…' : 'Unhide'}
+                    onPress={() => void unhideRow(meta)}
+                    variant="secondary"
+                    disabled={togglingKey !== null}
+                    style={styles.unhideBtn}
+                  />
+                </View>
+              );
+            })}
+          </>
         ) : null}
 
         {searching && mode === 'address' && previewLoading ? (
@@ -408,7 +565,7 @@ export default function ImportTokenScreen() {
               <View style={styles.previewMid}>
                 <Text style={styles.previewName} numberOfLines={1}>{preview.name}</Text>
                 <Text style={styles.previewSub} numberOfLines={1}>
-                  {preview.symbol} · {preview.decimals} decimals · {selectedChain.name}
+                  {preview.symbol} · {preview.decimals} decimals · {getChainDisplayName(selectedChain, usableChains)}
                 </Text>
                 <Pressable
                   style={styles.previewAddrRow}
@@ -424,12 +581,12 @@ export default function ImportTokenScreen() {
                 {preview.verified ? (
                   <Text style={styles.registryOk}>✓ Verified in the Stelix registry</Text>
                 ) : adminTokensSynced ? (
-                  <Text style={styles.registryWarn}>Not in the Stelix registry — check the contract before importing.</Text>
+                  <Text style={styles.registryWarn}>This token is not verified. Check the address before importing.</Text>
                 ) : null}
               </View>
             </View>
             {preview.logoUrl ? null : (
-              <Text style={styles.logoWarn}>Logo not found — please check the contract address. Name and symbol were read from the contract.</Text>
+              <Text style={styles.logoWarn}>Logo not found — please check the token address. Name and symbol were read from the token.</Text>
             )}
             <Btn
               label={
@@ -469,7 +626,7 @@ export default function ImportTokenScreen() {
             ) : null}
             {searchError ? <Text style={styles.err}>{searchError}</Text> : null}
             {!searching && !searchError && results.length === 0 && query.trim() !== '' && !isPartialContractAddress(query) ? (
-              <Text style={styles.hint}>No tokens found for “{query.trim()}” on {selectedChain.name}.</Text>
+              <Text style={styles.hint}>No tokens found for “{query.trim()}” on {getChainDisplayName(selectedChain, usableChains)}.</Text>
             ) : null}
             {results.map((row) => {
               const k = hiddenTokenKey(row.chainId, row.address);
@@ -505,7 +662,7 @@ export default function ImportTokenScreen() {
         ) : null}
 
         {msg ? <Text style={msgErr ? styles.err : styles.ok}>{msg}</Text> : null}
-        <Text style={styles.foot}>Toggling a token off hides it from My Assets and remembers it — it will not reappear on refresh. Default stablecoins and registry tokens are always shown.</Text>
+        <Text style={styles.foot}>Toggling a token off hides it from My Assets and remembers it — it will not reappear on refresh. Tokens hidden on this device are listed above when you are not searching. Tokens hidden in the registry never appear here and cannot be activated.</Text>
       </ScrollView>
 
       <BottomSheet visible={detail !== null} onClose={() => setDetail(null)} title={detail?.symbol ?? 'Token'}>
@@ -516,7 +673,7 @@ export default function ImportTokenScreen() {
               <View style={styles.previewMid}>
                 <Text style={styles.previewName} numberOfLines={1}>{detail.name}</Text>
                 <Text style={styles.previewSub} numberOfLines={1}>
-                  {detail.symbol} · {detail.decimals === null ? 'decimals unknown' : `${detail.decimals} decimals`} · {selectedChain.name}
+                  {detail.symbol} · {detail.decimals === null ? 'decimals unknown' : `${detail.decimals} decimals`} · {getChainDisplayName(selectedChain, usableChains)}
                 </Text>
                 <Pressable
                   style={styles.previewAddrRow}
@@ -627,6 +784,8 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingHorizontal: 12,
   },
+  sectionTitle: { color: COLORS.text, fontSize: 14, fontWeight: '800', marginTop: 16 },
+  unhideBtn: { minHeight: 32, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 12 },
   shell: { backgroundColor: COLORS.bg, flex: 1 },
 });

@@ -17,14 +17,14 @@
  *  components/ui.tsx), never as a separate screen and never as an
  *  inline expanding card: Auto-Lock Timer (OptionSheet), Change
  *  Password, Export Secrets, Address Book, Notifications, About.
- *  Biometric Auth stays an inline toggle; Clear Cache stays a one-tap
+ *  Biometric Auth stays an inline toggle; Clear Saved Images stays a one-tap
  *  action with an inline confirmation.
  *
  *  Every row does something real — no Alert.alert anywhere (it is a
  *  no-op on web):
  *  - Address Book is a real saved-address list (see lib/addressBook.ts),
  *    also used by the Send screen's recipient picker.
- *  - Clear Cache really clears the token-logo cache (lib/tokenLogos.ts
+ *  - Clear Saved Images really clears the token-logo cache (lib/tokenLogos.ts
  *    clearLogoCache) and confirms inline.
  *  - About opens in a sheet. Password change / wipe confirm inline
  *    inside their sheet / card. */
@@ -49,6 +49,7 @@ import {
 } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { getChainDisplayName } from '../lib/chains';
 import { changePassword, clearBiometricSessionPassword, exportSecret, wipeWallet } from '../lib/wallet';
 import {
   addSavedAddress,
@@ -81,7 +82,7 @@ interface NotifRow {
 }
 
 export default function Settings() {
-  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens } = useApp();
+  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains } = useApp();
   const insets = useSafeAreaInsets();
   // This screen is both the Settings tab (re-exported by
   // (tabs)/settings.tsx) and the /settings stack route. useSegments
@@ -246,7 +247,7 @@ export default function Settings() {
 
   function doClearCache() {
     clearLogoCache();
-    setCacheMsg('Cache cleared — token logos will be re-fetched when needed.');
+    setCacheMsg('Saved images cleared — they will load again when needed.');
   }
 
   async function wipe() {
@@ -296,7 +297,7 @@ export default function Settings() {
           <Row
             icon={<Lock size={18} color={COLORS.text} />}
             title="Change Password"
-            sub="Update transaction signature password"
+            sub="Update the password used to approve transactions"
             onPress={() => setPwOpen(true)}
           />
           <Divider />
@@ -310,7 +311,7 @@ export default function Settings() {
 
         <Text style={styles.section}>NETWORK & WEB3</Text>
         <Card style={styles.group}>
-          <Row icon={<Globe size={18} color={COLORS.text} />} title="Active Network" sub={`${chain.name}${chain.testnet ? ' · Testnet' : ''}`} onPress={() => setNetOpen(true)} />
+          <Row icon={<Globe size={18} color={COLORS.text} />} title="Active Network" sub={getChainDisplayName(chain, availableChains)} onPress={() => setNetOpen(true)} />
         </Card>
 
         <Text style={styles.section}>APP PREFERENCES</Text>
@@ -337,8 +338,8 @@ export default function Settings() {
         <Card style={styles.group}>
           <Row
             icon={<Trash2 size={18} color={COLORS.text} />}
-            title="Clear Cache"
-            sub="Free up application cache"
+            title="Clear Saved Images"
+            sub="Free up space used by token images"
             onPress={doClearCache}
           />
           <Divider />
@@ -470,8 +471,8 @@ export default function Settings() {
         <BottomSheet visible={aboutOpen} onClose={() => setAboutOpen(false)} title="About Stelix">
           <View style={styles.sheetBody}>
             <Text style={styles.formHint}>
-              Stelix 2.0.0 · Non-custodial multichain vault wallet. Arc default · BNB · Base · Ethereum · Polygon ·
-              Solana. Your keys never leave this device; locks are enforced on-chain by the StelixVault contract.
+              Stelix 2.0.0 · Vault wallet for Arc, BNB, Base, Ethereum, Polygon and Solana. Your keys never leave
+              this device; locks are enforced by the Vault.
             </Text>
           </View>
         </BottomSheet>

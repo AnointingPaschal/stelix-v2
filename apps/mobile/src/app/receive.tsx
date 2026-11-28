@@ -10,11 +10,12 @@ import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { getChainDisplayName } from '../lib/chains';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
 
 export default function Receive() {
-  const { chain, chainAddress } = useApp();
+  const { chain, chainAddress, availableChains } = useApp();
   const insets = useSafeAreaInsets();
 
   const [copied, setCopied] = useState(false);
@@ -37,7 +38,7 @@ export default function Receive() {
 
       <View style={styles.chainPill}>
         <View style={styles.netDot} />
-        <Text style={styles.chainText}>{chain.name}</Text>
+        <Text style={styles.chainText}>{getChainDisplayName(chain, availableChains)}</Text>
       </View>
 
       {displayAddress ? (
@@ -59,7 +60,7 @@ export default function Receive() {
       <Btn label={copied ? 'Copied' : 'Copy Address'} onPress={copy} disabled={!displayAddress} />
 
       <Card style={styles.warn}>
-        <Text style={styles.warnTitle}>Send only {chain.name} assets to this address</Text>
+        <Text style={styles.warnTitle}>Send only {getChainDisplayName(chain, availableChains)} assets to this address</Text>
         <Text style={styles.warnBody}>
           Sending other assets will result in permanent loss.
           {chain.kind === 'solana'

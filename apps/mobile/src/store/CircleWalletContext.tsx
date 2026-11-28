@@ -137,18 +137,18 @@ function executeChallengeWithSdk(
           }
         },
         (err) => {
-          reject(new Error(err.message || 'Circle challenge failed. No transaction was sent.'));
+          reject(new Error(err.message || 'Could not start the transaction. Nothing was sent.'));
         },
       );
     } catch (e) {
-      reject(e instanceof Error ? e : new Error('Circle SDK execute failed.'));
+      reject(e instanceof Error ? e : new Error('Could not complete the transaction. Nothing was sent.'));
     }
   });
 }
 
 export function CircleWalletProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<CircleStatus>('checking');
-  const [statusMessage, setStatusMessage] = useState('Checking Circle support…');
+  const [statusMessage, setStatusMessage] = useState('Checking…');
   const [checking, setChecking] = useState(true);
   const [backendConfigured, setBackendConfigured] = useState<boolean | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
@@ -181,7 +181,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       setBackendConfigured(cfg ? cfg.configured : null);
       if (cfg && !cfg.configured && probe.status === 'ready') {
         setStatus('not-configured');
-        setStatusMessage('Circle is not configured yet.');
+        setStatusMessage('This wallet is not set up yet. Please check back later.');
       }
     } finally {
       setChecking(false);
@@ -246,7 +246,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       await executeChallenge(challenge);
       setPinSet(true);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'PIN setup failed.';
+      const msg = e instanceof Error ? e.message : 'PIN setup did not work. Try again.';
       setError(msg);
       throw new Error(msg);
     } finally {
@@ -286,11 +286,11 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
         list[0] ??
         null;
       if (!created) {
-        throw new Error('Circle wallet challenge completed, but no wallet was returned. Please try again later.');
+        throw new Error('The wallet was not created. Please try again later.');
       }
       return created;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Circle wallet creation failed.';
+      const msg = e instanceof Error ? e.message : 'Could not create the wallet. Try again.';
       setError(msg);
       throw new Error(msg);
     } finally {
@@ -317,7 +317,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
           }),
         );
         const txHash = await executeChallenge(challenge);
-        if (!txHash) throw new Error('Circle transfer completed but returned no transaction hash.');
+        if (!txHash) throw new Error('The transfer finished but could not be confirmed. Check History.');
         // The USDC transfer was broadcast on Arc — record it.
         // Never throws into the send flow.
         await recordBroadcastTx({
@@ -335,7 +335,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
         });
         return txHash;
       } catch (e) {
-        const msg = e instanceof Error ? e.message : 'Circle send failed.';
+        const msg = e instanceof Error ? e.message : 'Could not send. Nothing was sent.';
         setError(msg);
         throw new Error(msg);
       } finally {
@@ -394,10 +394,10 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
           }
           lastTxHash = stepHash;
         }
-        if (!lastTxHash) throw new Error('Circle lock completed but returned no transaction hash.');
+        if (!lastTxHash) throw new Error('The lock finished but could not be confirmed. Check the Vault.');
         return lastTxHash;
       } catch (e) {
-        const msg = e instanceof Error ? e.message : 'Circle lock failed.';
+        const msg = e instanceof Error ? e.message : 'Could not create the lock. Nothing was locked.';
         setError(msg);
         throw new Error(msg);
       } finally {

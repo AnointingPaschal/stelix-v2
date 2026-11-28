@@ -28,6 +28,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { getChainDisplayName } from '../lib/chains';
 import { shortAddress } from '../lib/format';
 import { BottomSheet, NetworkSheet } from './ui';
 
@@ -36,7 +37,7 @@ import { BottomSheet, NetworkSheet } from './ui';
  *  there is only one. The chain pill opens the existing NetworkSheet;
  *  the wallet pill opens the Wallets sheet (same rows as Home). */
 export function AppHeader({ showBack }: { showBack?: boolean }) {
-  const { address, wallets, activeWalletId, switchWallet, removeWallet, chain } = useApp();
+  const { address, wallets, activeWalletId, switchWallet, removeWallet, chain, availableChains } = useApp();
   const { width } = useWindowDimensions();
   const isNarrow = width < 360;
   const [netOpen, setNetOpen] = useState(false);
@@ -64,7 +65,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
         </Pressable>
         <Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>
           <View style={styles.netDot} />
-          <Text style={styles.netText} numberOfLines={1}>{chain.name}</Text>
+          <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(chain, availableChains)}</Text>
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
       </View>

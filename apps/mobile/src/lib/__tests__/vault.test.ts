@@ -331,16 +331,16 @@ describe('on-chain vault — not deployed yet', () => {
         slippageBps: 150,
         minReceiveUsd: 0,
       }),
-    ).rejects.toThrow(/Not deployed on this chain yet/);
+    ).rejects.toThrow(/Locking is not available on this chain yet/);
   });
 
   it('an admin-registered vault address wins over the built-in registry; a blank override does not', () => {
     const MOCK = '0x7777777777777777777777777777777777777777';
     expect(resolveVaultAddress('bnb', MOCK)).toBe(MOCK);
     expect(resolveVaultAddress('bnb', '  ' + MOCK + '  ')).toBe(MOCK);
-    expect(() => resolveVaultAddress('bnb', null)).toThrow(/Not deployed on this chain yet/);
-    expect(() => resolveVaultAddress('bnb', '')).toThrow(/Not deployed on this chain yet/);
-    expect(() => resolveVaultAddress('bnb', 'not-an-address')).toThrow(/Not deployed on this chain yet/);
+    expect(() => resolveVaultAddress('bnb', null)).toThrow(/Locking is not available on this chain yet/);
+    expect(() => resolveVaultAddress('bnb', '')).toThrow(/Locking is not available on this chain yet/);
+    expect(() => resolveVaultAddress('bnb', 'not-an-address')).toThrow(/Locking is not available on this chain yet/);
   });
 
   it('createLockOnChain refuses when the vault is not deployed (no tx sent)', async () => {
@@ -362,7 +362,7 @@ describe('on-chain vault — not deployed yet', () => {
         slippageBps: 150,
         minReceiveUsd: 0,
       }),
-    ).rejects.toThrow(/Not deployed on this chain yet/);
+    ).rejects.toThrow(/Locking is not available on this chain yet/);
   });
 
   it('toOnChainCreateLockParams rejects a ladder over 100% and a bad penalty', () => {
@@ -429,7 +429,7 @@ describe('on-chain vault — all calls refuse while nothing is deployed', () => 
     ['executeBreak', () => executeBreakOnChain(fakeSigner, 'bnb', 1)],
     ['executeTrigger', () => executeTriggerOnChain(fakeSigner, 'bnb', 1)],
   ])('%s throws the not-deployed message (no tx sent)', async (_name, fn) => {
-    await expect(fn()).rejects.toThrow(/Not deployed on this chain yet/);
+    await expect(fn()).rejects.toThrow(/Locking is not available on this chain yet/);
   });
 
   it('parseOnChainLockId parses on-chain ids and rejects local ones', () => {

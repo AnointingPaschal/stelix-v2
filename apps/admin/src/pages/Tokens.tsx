@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { BadgeCheck, ChevronDown, ChevronUp, Coins, Gauge, ImagePlus, Percent, Pencil, Search, Star, Timer, Trash2, X } from 'lucide-react'
+import { BadgeCheck, ChevronDown, ChevronUp, Coins, Eye, EyeOff, Gauge, ImagePlus, Percent, Pencil, Search, Star, Timer, Trash2, X } from 'lucide-react'
 import { api } from '../lib/api'
 import type { Chain } from '../lib/types'
 import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseSortOrder } from '../lib/tokenEdit'
 import { LiveNote, PageHeader, SectionTitle, StatCard } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
 
-type RegistryToken = { id: number; symbol: string; chain: string; address: string; decimals: number; verified: boolean; featured: boolean; sortOrder: number; name: string | null; logoUrl: string | null }
+type RegistryToken = { id: number; symbol: string; chain: string; address: string; decimals: number; verified: boolean; featured: boolean; sortOrder: number; name: string | null; logoUrl: string | null; hidden: boolean }
 type SearchHit = { symbol: string; name: string; chain: string; address: string; priceUsd: number | null; dex: string; pairUrl: string | null; source: string }
 
 const short = (addr: string): string => (addr.length > 13 ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : addr)
@@ -16,12 +16,14 @@ const LOGO_MAX_BYTES = 256 * 1024
 
 /** Edit a token's registry display — centred modal (never an inline
  *  banner). Only the display changes here: display name, display
- *  symbol, verified, featured, sort order and logo. Address, chain and
+ *  symbol, verified, featured, sort order, logo and hidden. Address, chain and
  *  decimals are on-chain truth — shown read-only, never editable, and
  *  the server rejects them if sent. Sort order is a plain non-negative
  *  integer (scientific notation rejected). The logo is either uploaded
  *  as a file (same 256 KB PNG/JPG/WebP/GIF rule as the Launchpad) or
- *  pasted as an https URL. */
+ *  pasted as an https URL. Hidden only hides the token from the app's
+ *  My Assets — it stays in this list with a Hidden pill, so it can be
+ *  shown again. */
 function EditTokenModal({ token, onClose, onSaved, onError }: {
   token: RegistryToken
   onClose: () => void
@@ -34,6 +36,7 @@ function EditTokenModal({ token, onClose, onSaved, onError }: {
   const [logoUrl, setLogoUrl] = useState(token.logoUrl ?? '')
   const [verified, setVerified] = useState(token.verified)
   const [featured, setFeatured] = useState(token.featured)
+  const [hidden, setHidden] = useState(token.hidden)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -62,7 +65,7 @@ function EditTokenModal({ token, onClose, onSaved, onError }: {
     try {
       await api.updateToken(token.id, {
         displayName: name === '' ? null : name, displaySymbol: symbol,
-        verified, featured, sortOrder: order, logoUrl: logo === '' ? null : logo,
+        verified, featured, sortOrder: order, logoUrl: logo === '' ? null : logo, hidden,
       })
       onSaved(`${symbol} updated.`)
       onClose()
@@ -119,6 +122,8 @@ function EditTokenModal({ token, onClose, onSaved, onError }: {
         <input value={String(token.decimals)} disabled readOnly />
         <label className="check-row"><input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} />Verified</label>
         <label className="check-row"><input type="checkbox" checked={featured} onChange={(e) => setFeatured(e.target.checked)} />Featured</label>
+        <label className="check-row"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />Hidden from the app</label>
+        <p className="field-hint">Hidden only hides this token from the app's My Assets — it stays in this registry list with a Hidden pill, so it can be shown again. It is never a delete.</p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
           <button className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn mint" onClick={save} disabled={saving || uploading}>
@@ -179,6 +184,18 @@ export default function Tokens() {
       setNotice(`${t.symbol} removed.`)
       load()
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not remove token.') }
+  }
+
+  // Hide / Show is a display flag, never a delete: the token stays in
+  // this list with a Hidden pill, and /api/sync carries hidden = 1 so
+  // the wallet hides it from My Assets until it is shown again.
+  const toggleHidden = async (t: RegistryToken) => {
+    setError('')
+    try {
+      await api.updateToken(t.id, { hidden: !t.hidden })
+      setNotice(t.hidden ? `${t.symbol} is visible in the app again.` : `${t.symbol} hidden from the app.`)
+      load()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not change token visibility.') }
   }
 
   // Order is per chain: the list the server returns is already ordered
@@ -302,10 +319,13 @@ export default function Tokens() {
                     {t.verified ? <span className="badge b-green">Verified</span> : <span className="badge b-grey">Not verified</span>}
                     {' '}
                     {t.featured ? <span className="badge b-mint"><Star />Featured</span> : <span className="badge b-grey">Not featured</span>}
+                    {' '}
+                    {t.hidden ? <span className="badge b-grey"><EyeOff />Hidden</span> : null}
                   </p>
                 </div>
                 <div className="launch-actions">
                   <button className="btn" onClick={() => setEditToken(t)}><Pencil />Edit</button>
+                  <button className="btn ghost" onClick={() => toggleHidden(t)}>{t.hidden ? <><Eye />Show</> : <><EyeOff />Hide</>}</button>
                   <button className="btn ghost" aria-label={`Move ${t.symbol} up`} disabled={idx <= 0} onClick={() => moveToken(t, -1)}><ChevronUp /></button>
                   <button className="btn ghost" aria-label={`Move ${t.symbol} down`} disabled={idx < 0 || idx >= sameChain.length - 1} onClick={() => moveToken(t, 1)}><ChevronDown /></button>
                   <button className="btn ghost" aria-label={`Remove ${t.symbol}`} onClick={() => setConfirmRemove(t)}><Trash2 />Remove</button>
@@ -317,6 +337,7 @@ export default function Tokens() {
         <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
           <X /> Token prices in the app are always live (DexScreener / GeckoTerminal); this registry only controls which tokens are featured or verified.
           Every token here appears in the app's My Assets for its chain, in the order above (up / down), with a verified badge when marked Verified.
+          A token marked Hidden stays in this list so it can be shown again, but does not appear in the app's My Assets.
         </p>
       </div>
     </div>

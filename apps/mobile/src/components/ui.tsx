@@ -372,19 +372,16 @@ export function OptionSheet({
   );
 }
 
-/** Network picker — ACTIVE chains from the merged admin registry that
- *  match the admin's network mode (Testnet / Mainnet / all when the admin
- *  has never set a mode), Arc Mainnet first (default). Arc Mainnet and
- *  any Arc testnet the admin serves are separate entries the user picks
- *  freely (2026-11-27: the user asked for individual switching). The
- *  picker can never override
- *  the admin mode: it only lists chains the mode allows, and says so.
- *  A chain added in admin appears here after a refresh. Coming-soon
- *  chains (Pi — 2026-11-28) are SHOWN with a "Coming
- *  soon" badge but visibly disabled and never selectable (see
+/** Network picker — ACTIVE chains from the merged admin registry,
+ *  Arc first (default). Arc and any second Arc entry the admin serves
+ *  are separate entries the user picks freely (2026-11-27: the user
+ *  asked for individual switching). The picker only lists chains the
+ *  current mode allows. A chain added in admin appears here after a
+ *  refresh. Coming-soon chains (Pi — 2026-11-28) are SHOWN with a
+ *  "Coming soon" badge but visibly disabled and never selectable (see
  *  lib/networkPicker.ts). */
 export function NetworkSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const { chain, setChain, availableChains, refreshChains, networkMode } = useApp();
+  const { chain, setChain, availableChains, refreshChains } = useApp();
   const chains = availableChains;
   // Opening the picker re-polls the admin registry immediately, so a
   // chain added / disabled / deleted in admin shows here at once
@@ -402,13 +399,6 @@ export function NetworkSheet({ visible, onClose }: { visible: boolean; onClose: 
         const c = selectableChain(chains, id);
         if (c) setChain(c);
       }}
-      footer={
-        <Text style={styles.sheetHint}>
-          {networkMode === null
-            ? 'Showing all networks.'
-            : `Showing ${networkMode === 'testnet' ? 'Testnet' : 'Mainnet'} networks only.`}
-        </Text>
-      }
     />
   );
 }
@@ -475,7 +465,6 @@ const styles = StyleSheet.create({
   optionSelected: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
   optionSub: { color: COLORS.textMuted, fontSize: FONT.small, marginTop: 2 },
   optionSubSelected: { color: COLORS.textOnNavyMuted },
-  sheetHint: { color: COLORS.textMuted, fontSize: FONT.small, lineHeight: 17, marginTop: 12 },
   progressFill: { borderRadius: 999, height: '100%' },
   progressTrack: {
     backgroundColor: COLORS.bgMuted,

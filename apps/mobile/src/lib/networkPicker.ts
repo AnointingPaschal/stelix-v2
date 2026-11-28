@@ -10,7 +10,7 @@
  * option is tapped. The app never explains why a chain is coming
  * soon — no mention of the admin, the registry, or infrastructure.
  */
-import { isChainUsable, type ChainConfig } from './chains';
+import { getChainDisplayName, isChainUsable, type ChainConfig } from './chains';
 
 export interface NetworkPickerOption {
   key: string;
@@ -33,14 +33,12 @@ export function buildNetworkOptions(chains: ChainConfig[], currentId: string): N
     .map((c) => {
       const usable = isChainUsable(c);
       const selected = usable && c.id === currentId;
-      const sub =
-        `${c.testnet ? 'Testnet' : 'Mainnet'} · Native: ${c.nativeSymbol}` +
-        `${c.isDefault ? ' · Default' : ''}` +
-        `${c.vaultContract ? '' : ' · Vault not deployed'}` +
-        `${c.dexRouter ? ' · Router verified' : ''}`;
+      // The row shows only the chain name and its native currency —
+      // no network-type word, no deployment or router status.
+      const sub = c.nativeSymbol;
       return {
         key: c.id,
-        label: c.name,
+        label: getChainDisplayName(c, chains),
         sub,
         selected,
         disabled: !usable,

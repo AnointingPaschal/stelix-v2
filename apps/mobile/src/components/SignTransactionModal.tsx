@@ -60,7 +60,7 @@ export interface SignTxRequest {
   fromAddress: string;
   /** Recipient address or contract address. */
   toAddress: string;
-  /** What the To address is, e.g. 'Recipient' / 'PancakeSwap V2 router'. */
+  /** What the To address is, e.g. 'Recipient' / 'PancakeSwap'. */
   toLabel: string;
   /** e.g. 'BNB Chain'. */
   network: string;
@@ -206,9 +206,7 @@ export function SignTransactionModal({
       setError(
         isWrongPasswordError(e)
           ? 'Wrong password — nothing was sent. Try again.'
-          : e instanceof Error
-            ? e.message
-            : 'Signing failed — nothing was sent.',
+          : 'Signing failed — nothing was sent.',
       );
     }
   }
@@ -263,14 +261,7 @@ export function SignTransactionModal({
           <View style={styles.successWrap}>
             <CheckCircle2 size={40} color={COLORS.mintDark} />
             <Text style={styles.successTitle}>Transaction sent</Text>
-            <Text style={styles.successHash}>
-              {result.hash.slice(0, 14)}…{result.hash.slice(-8)}
-            </Text>
-            {result.blockNumber !== null && result.blockNumber !== undefined ? (
-              <Text style={styles.successSub}>Mined in block {result.blockNumber}</Text>
-            ) : (
-              <Text style={styles.successSub}>Recorded in History.</Text>
-            )}
+            <Text style={styles.successSub}>Recorded in History.</Text>
             <Pressable
               style={styles.explorerBtn}
               onPress={() => void Linking.openURL(`${request.explorerBase}/tx/${result.hash}`)}
@@ -407,7 +398,6 @@ const styles = StyleSheet.create({
   rowDanger: { color: COLORS.red },
   rowLabel: { color: COLORS.textMuted, fontSize: 12 },
   rowValue: { color: COLORS.text, fontSize: 12, fontWeight: '700', textAlign: 'right' },
-  successHash: { color: COLORS.text, fontSize: 13, fontWeight: '700', marginTop: 8 },
   successSub: { color: COLORS.textMuted, fontSize: 12, marginTop: 4 },
   successTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800', marginTop: 10 },
   successWrap: { alignItems: 'center', paddingVertical: 16 },

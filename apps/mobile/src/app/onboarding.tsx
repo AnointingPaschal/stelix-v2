@@ -21,10 +21,10 @@ export default function Onboarding() {
   const insets = useSafeAreaInsets();
   const circle = useCircleWallet();
   const circleNote = circle.ready
-    ? 'Circle is ready on this build.'
+    ? 'Ready on this build.'
     : circle.status === 'checking'
-      ? 'Checking Circle support…'
-      : 'Circle wallet needs the EAS build — not available in Expo Go.';
+      ? 'Checking…'
+      : 'Needs the installed Stelix app — not available in Expo Go.';
   return (
     <View style={[styles.root, centeredContent, { paddingTop: 16 + insets.top, paddingBottom: 16 + insets.bottom }]}>
       <View style={styles.brandRow}>
@@ -36,7 +36,7 @@ export default function Onboarding() {
       </View>
       <Text style={styles.title}>Welcome to Stelix.</Text>
       <Text style={styles.body}>
-        The minimalist, non-custodial Web3 gateway. Choose how your wallet works — then create or import it to get started.
+        Choose how your wallet works — then create or import it to get started.
       </Text>
       {POINTS.map((p) => (
         <View key={p.title} style={styles.point}>
@@ -57,11 +57,11 @@ export default function Onboarding() {
           <View style={styles.pointMid}>
             <Text style={styles.pointTitle}>Arc — Circle wallet (no seed phrase)</Text>
             <Text style={styles.pointBody}>
-              MPC wallet on Arc. Approve transactions with a Circle PIN — nothing to back up or lose.
+              Wallet on Arc with no seed phrase. Approve transactions with a Circle PIN — nothing to back up or lose.
             </Text>
             <Text style={styles.choiceNote}>{circleNote}</Text>
           </View>
-          <Chip label={circle.ready ? 'Ready' : 'EAS only'} tone={circle.ready ? 'mint' : 'amber'} />
+          <Chip label={circle.ready ? 'Ready' : 'App only'} tone={circle.ready ? 'mint' : 'amber'} />
         </Pressable>
       </Card>
       <View style={styles.gap} />

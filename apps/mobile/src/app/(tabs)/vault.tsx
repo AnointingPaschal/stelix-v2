@@ -21,8 +21,8 @@ export default function VaultHub() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Only ERC-20 tokens can be locked — the vault locks token contracts,
-  // never the native asset (it has no contract address). The lock itself
+  // Only tokens with an address can be locked — the vault never locks
+  // the network currency itself (it has no token address). The lock itself
   // is set on the token's own detail screen, so Create Lock just picks
   // the token and opens its page.
   const lockableTokens = tokens.filter((t) => !t.isSpam && t.address !== '');
@@ -99,7 +99,7 @@ export default function VaultHub() {
 
       <View style={styles.steps}>
         <Step icon={<Lock size={16} color={COLORS.text} />} t="Lock" d="Choose token & duration" />
-        <Step icon={<Clock size={16} color={COLORS.text} />} t="Wait" d="Contract holds funds on-chain" />
+        <Step icon={<Clock size={16} color={COLORS.text} />} t="Wait" d="Your tokens stay locked until the date or price target" />
         <Step icon={<Unlock size={16} color={COLORS.text} />} t="Unlock" d="Withdraw when matured" />
       </View>
 
@@ -137,7 +137,7 @@ export default function VaultHub() {
 
       <BottomSheet visible={pickerOpen} onClose={() => setPickerOpen(false)} title="Choose a token to lock">
         {lockableTokens.length === 0 ? (
-          <Text style={styles.pickerEmpty}>No lockable tokens yet — receive an ERC-20 token first. The native asset cannot be locked.</Text>
+          <Text style={styles.pickerEmpty}>No lockable tokens yet — receive a token first. The network currency itself cannot be locked.</Text>
         ) : (
           lockableTokens.map((t) => (
             <Pressable

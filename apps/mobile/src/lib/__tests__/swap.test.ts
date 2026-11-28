@@ -60,26 +60,26 @@ describe('executeSwap refusals — never a fake swap', () => {
     ).rejects.toThrow(/stale/);
   });
 
-  it('refuses Arc — router not confirmed', async () => {
+  it('refuses Arc — swaps not available', async () => {
     await expect(
       executeSwap(
         fakeSigner,
         makeQuote({ chainId: 'arc-mainnet', fromTokenAddress: '0x3600000000000000000000000000000000000000', toTokenAddress: USDT_BNB }),
       ),
-    ).rejects.toThrow(/no DEX router address has been verified on Arc/i);
+    ).rejects.toThrow(/Swaps are not available on Arc yet/);
   });
 
   it('refuses Solana — no EVM execution path', async () => {
     await expect(
       executeSwap(fakeSigner, makeQuote({ chainId: 'solana' })),
-    ).rejects.toThrow(/Solana swaps are not wired/);
+    ).rejects.toThrow(/Solana swaps are not available/);
   });
 
   it('refuses a chain with no router and no 1inch key', async () => {
     expect(process.env.EXPO_PUBLIC_ONEINCH_API_KEY).toBeUndefined();
     await expect(
       executeSwap(fakeSigner, makeQuote({ chainId: 'polygon' })),
-    ).rejects.toThrow(/No DEX router is confirmed for Polygon/);
+    ).rejects.toThrow(/Swap execution is unavailable on this chain/);
   });
 });
 
@@ -184,7 +184,7 @@ describe('swap quotes', () => {
         fromDecimals: 18,
         toDecimals: 6,
       }),
-    ).rejects.toThrow(/No live swap quote available/);
+    ).rejects.toThrow(/No live swap quote is available/);
   });
 
   it('rejects a zero amount', async () => {

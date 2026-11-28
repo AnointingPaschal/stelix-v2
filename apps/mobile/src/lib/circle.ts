@@ -142,14 +142,14 @@ export type CircleStatus =
   | 'ready';
 
 export const CIRCLE_STATUS_MESSAGES: Record<CircleStatus, string> = {
-  checking: 'Checking Circle support…',
-  web: 'Circle wallets are not available on web — use the Stelix app (EAS build) on your phone.',
+  checking: 'Checking…',
+  web: 'Circle wallets are not available on web — use the Stelix app on your phone.',
   'expo-go':
-    'Circle wallet needs the EAS build — not available in Expo Go. Install the release APK to use it.',
+    'This wallet needs the installed Stelix app — it is not available in Expo Go.',
   'not-configured':
-    'Set up Circle in admin — no Circle App ID is configured yet and the Circle backend is not live.',
+    'This wallet is not set up yet. Please check back later.',
   'sdk-missing':
-    'Circle is configured but the Circle native module is missing from this build — use the EAS release build.',
+    'This wallet is not available in this build — use the installed Stelix app.',
   ready: 'Circle is ready.',
 };
 
@@ -276,7 +276,7 @@ export function clearCircleSdkCache(): void {
  *  or init rejects — the caller surfaces it honestly. */
 export async function initCircleSdk(sdk: CircleSdk, appId: string): Promise<void> {
   const id = appId.trim();
-  if (!id) throw new Error('No Circle App ID configured — set EXPO_PUBLIC_CIRCLE_APP_ID or app.json extra.circleAppId.');
+  if (!id) throw new Error('Circle could not start. Try again.');
   await sdk.init({ endpoint: CIRCLE_SDK_ENDPOINT, appId: id });
 }
 
@@ -304,10 +304,10 @@ export async function probeCircleSupport(deps?: {
   if (decided.status === 'ready' && sdk) {
     try {
       await initCircleSdk(sdk, appId);
-    } catch (e) {
+    } catch {
       return {
         status: 'sdk-missing',
-        message: e instanceof Error ? e.message : 'Circle SDK failed to initialise.',
+        message: 'Circle could not start. Try again.',
         appId,
       };
     }
@@ -330,21 +330,20 @@ export class CircleApiError extends Error {
 
 const CIRCLE_API_TIMEOUT_MS = 15_000;
 
-/** Backend not built / not reachable yet — the honest message every
- *  Circle call surfaces until the Worker endpoints are live. */
+/** This wallet is not set up yet — the honest message every Circle
+ *  call surfaces until the setup is live. */
 export const CIRCLE_BACKEND_NOT_READY_MESSAGE =
-  'Circle backend is not set up yet — the admin Worker endpoints (/api/circle/*) are not live. No Circle wallet was created.';
+  'This wallet is not set up yet. Please check back later.';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
 }
 
 /**
- * One call to the admin Worker. Never throws a raw fetch error: any
+ * One call to the wallet service. Never throws a raw fetch error: any
  * failure becomes a CircleApiError with a message safe to show the
- * user. A 404 / 501 means the endpoint does not exist yet (backend
- * still being built) — that is reported as "not set up yet", never as
- * a wallet error.
+ * user. A 404 / 501 means the service does not exist yet — that is
+ * reported as "not set up yet", never as a wallet error.
  */
 export async function circleApi<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getAdminApiBase()}${path}`;
@@ -363,7 +362,7 @@ export async function circleApi<T>(path: string, init?: RequestInit): Promise<T>
     }
   } catch {
     throw new CircleApiError(
-      'Could not reach the Stelix admin server. Check your connection and try again.',
+      'Could not connect. Check your connection and try again.',
     );
   }
   if (res.status === 404 || res.status === 501) {

@@ -37,7 +37,7 @@ import {
 
 /** Shown whenever a Circle lock is attempted before any vault exists. */
 export const CIRCLE_VAULT_NOT_DEPLOYED_MESSAGE =
-  'Vault not deployed on Arc yet — locks via Circle are unavailable until StelixVault is deployed and registered in admin.';
+  'Locking is not available on Arc yet.';
 
 /** Shown when a Circle lock is attempted on a non-Arc chain. */
 export const CIRCLE_VAULT_ARC_ONLY_MESSAGE =

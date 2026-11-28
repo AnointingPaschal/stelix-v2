@@ -136,7 +136,7 @@ export async function sendToken(
   // sends need the token balance (checked by the caller against the
   // store) plus a native balance for gas.
   const provider = signer.provider;
-  if (!provider) throw new SendValidationError('Signer has no provider — cannot send.');
+  if (!provider) throw new SendValidationError('Could not send. Try again.');
   if (!req.tokenAddress) {
     const balance = await provider.getBalance(fromAddress);
     const gasLimit = await provider.estimateGas({ ...tx, from: fromAddress });
@@ -153,7 +153,7 @@ export async function sendToken(
     }
     const nativeBalance = await provider.getBalance(fromAddress);
     if (nativeBalance <= 0n) {
-      throw new SendValidationError('No native balance to pay the network fee.');
+      throw new SendValidationError('You do not have enough to pay the network fee.');
     }
   }
   const sent = await signer.sendTransaction(tx);

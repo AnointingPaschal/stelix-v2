@@ -74,7 +74,7 @@ import { runStaticAudit, sha256Hex, type AuditFinding } from '../lib/auditCheck'
 import { API_KEY_CIRCLE_NAME, decryptApiKeyValue, deriveApiKeyEncryptionKey, encryptApiKeyValue, maskApiKeyHint, validateApiKeyName } from '../lib/apiKeys'
 import { validateFeePayload, type FeeConfig } from '../lib/fees'
 import { requiredTokensForSale, smallestToWhole, tokensCoverHardCap } from '../lib/launchTerms'
-import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseSortOrder } from '../lib/tokenEdit'
+import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from '../lib/tokenEdit'
 import { decodePoolAddress, decodeSlot0, decodeUint128, getPoolCalldata, poolPrices, STX_USDC_FEE_TIER, UNISWAP_V3_FACTORY_ARC_MAINNET } from '../lib/pool'
 import { buildCircleChallengeRequest, CIRCLE_API_BASE, isValidCircleAppId, maskAppId, parseCircleError, validateCircleChallengeInput } from '../lib/circle'
 import { isAddress, isTxHash, mainnetConfirmPhrase, testnetChainIdFor, validateDeployParams } from '../lib/deployParams'
@@ -1004,7 +1004,12 @@ export default {
       const latestFees = await getLatestFees(env)
       const announcements = await getPublicAnnouncements(env)
       const config = await getSignedConfig(env)
-      const { results: tokens } = await env.DB.prepare('SELECT * FROM tokens ORDER BY chain_id, sort_order, symbol').all()
+      const { results: tokenRows } = await env.DB.prepare('SELECT * FROM tokens ORDER BY chain_id, sort_order, symbol').all<Record<string, unknown>>()
+      // Hidden is always served as 0/1, even on rows written before
+      // migration 0023 added the column (those read as missing = 0).
+      // The wallet hides hidden tokens from My Assets; the admin list
+      // keeps showing them so they can be unhidden.
+      const tokens = (tokenRows ?? []).map((t) => ({ ...t, hidden: t.hidden === 1 ? 1 : 0 }))
       const maintenance = await getMaintenanceState(env)
       const networkMode = await getNetworkMode(env)
       const appUpdate = await getLatestAppRelease(env)
@@ -1536,7 +1541,7 @@ export default {
     // ---- BEGIN: Token registry edit (Tokens page Edit button) ----
     // PATCH /api/admin/tokens/:id — updates only the registry DISPLAY of
     // a token: display name, display symbol, verified, featured, sort
-    // order and logo. A second worker's block (launch terms) sits later
+    // order, logo and hidden. A second worker's block (launch terms) sits later
     // in this file — this block is separate, in the tokens section.
     //
     // GUARDRAIL (server-side, the UI only mirrors it): on-chain truth
@@ -1547,15 +1552,20 @@ export default {
     // as launchTerms.ts). The logo must be empty (clear it) or a valid
     // https URL — uploaded logos come back from
     // POST /api/admin/launches/logo as an https /api/logo/<key> URL.
-    // The display name lives in tokens.name (migration 0022): if a
-    // name edit arrives before that migration is applied, it is refused
+    // Hidden is a display flag only (0/1, or a boolean from the admin
+    // checkbox): a hidden token stays in the registry and in /api/sync
+    // with hidden = 1, so the wallet hides it from My Assets while the
+    // admin can still see and unhide it. It is never a delete.
+    // The display name lives in tokens.name (migration 0022) and the
+    // hidden flag in tokens.hidden (migration 0023): if an edit for
+    // either arrives before its migration is applied, it is refused
     // with a clear error instead of failing on a missing column.
     const tokenIdMatch = /^\/api\/admin\/tokens\/(\d+)$/.exec(path)
     if (tokenIdMatch && req.method === 'PATCH') {
       const id = Number(tokenIdMatch[1])
       const body = await readJson(req)
       if (body.address !== undefined || body.chainId !== undefined || body.chain_id !== undefined || body.decimals !== undefined) {
-        return json({ error: 'address, chain and decimals are on-chain truth and cannot be edited — only the registry display (name, symbol, verified, featured, sort order, logo) can change' }, 400)
+        return json({ error: 'address, chain and decimals are on-chain truth and cannot be edited — only the registry display (name, symbol, verified, featured, sort order, logo, hidden) can change' }, 400)
       }
       const row = await env.DB.prepare('SELECT * FROM tokens WHERE id = ?').bind(id).first()
       if (!row) return json({ error: 'token not found' }, 404)
@@ -1569,6 +1579,7 @@ export default {
       const featured = pick('featured', 'featured')
       const sortOrder = pick('sortOrder', 'sort_order')
       const logoUrl = pick('logoUrl', 'logo_url')
+      const hidden = pick('hidden', 'hidden')
       if (name !== undefined) {
         const displayName = normalizeDisplayName(String(name))
         if (displayName === null) return json({ error: 'displayName must be at most 64 characters' }, 400)
@@ -1599,6 +1610,14 @@ export default {
         const logo = String(logoUrl).trim()
         if (!isValidLogoUrl(logo)) return json({ error: 'logoUrl must be empty (clear the logo) or a valid https URL, e.g. the URL returned by the logo upload' }, 400)
         set('logo_url', logo === '' ? null : logo)
+      }
+      if (hidden !== undefined) {
+        const flag = parseHidden(hidden)
+        if (flag === null) return json({ error: 'hidden must be 0 or 1' }, 400)
+        const cols = await env.DB.prepare('PRAGMA table_info(tokens)').all<{ name: string }>()
+        const hasHiddenCol = (cols.results ?? []).some((c) => c.name === 'hidden')
+        if (!hasHiddenCol) return json({ error: 'hidden edits need migration 0023_token_hidden applied first — the tokens.hidden column does not exist yet' }, 400)
+        set('hidden', flag)
       }
       if (sets.length === 0) return json({ error: 'nothing to update' }, 400)
       await env.DB.prepare(`UPDATE tokens SET ${sets.join(', ')} WHERE id = ?`).bind(...values, id).run()

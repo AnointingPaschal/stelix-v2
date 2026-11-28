@@ -192,7 +192,7 @@ describe('settings rows are all wired', () => {
 
   it('clear cache really clears the token-logo cache', () => {
     expect(settings()).toContain('clearLogoCache');
-    expect(settings()).toContain('Cache cleared');
+    expect(settings()).toContain('Saved images cleared');
   });
 
   it('about expands inline instead of an alert', () => {

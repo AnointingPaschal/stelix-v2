@@ -105,6 +105,16 @@ export interface AdminTokenEntry {
    *  token). null = no registered logo — the wallet falls back to the
    *  public logo sources and the on-chain factory read. */
   logoUrl: string | null;
+  /** True when the admin hid this token: it must not appear in any
+   *  wallet list (My Assets, Discover, search, import suggestions).
+   *  Hiding is display-only — Pool / Add Liquidity still resolve the
+   *  token from the registry (see lib/pool.ts resolvePoolToken).
+   *  The server sends `hidden` as 0/1 (D1 row) or true/false; an
+   *  older payload without the field parses as false. Optional so
+   *  hand-built entries (tests, older callers) still compile —
+   *  parseAdminSync always sets it, and every check treats an
+   *  absent value as visible. */
+  hidden?: boolean;
 }
 
 export interface AdminAppConfig {
@@ -246,6 +256,10 @@ function parseToken(v: unknown): AdminTokenEntry | null {
     featured: asBool(v.featured, false),
     logoUrl: asString(v.logo_url) ?? asString(v.logoUrl),
     sortOrder: asNumber(v.sort_order) ?? asNumber(v.sortOrder) ?? 0,
+    // Defensive: worker 1 adds `hidden` to the sync payload; until it
+    // lands (or for a persisted payload saved before it) the field is
+    // absent and defaults to false — the token stays visible.
+    hidden: asBool(v.hidden, false),
   };
 }
 
@@ -476,6 +490,28 @@ export function findRegistryToken(
 ): AdminTokenEntry | null {
   const want = address.trim().toLowerCase();
   return tokens.find((t) => t.chainId === chainId && t.address.trim().toLowerCase() === want) ?? null;
+}
+
+/** True when the registry has a HIDDEN row for this address on this
+ *  chain — registry-hidden wins over every display path (and over a
+ *  discovered row for the same address). Pure, unit-tested. */
+export function isRegistryTokenHidden(
+  tokens: AdminTokenEntry[],
+  chainId: string,
+  address: string,
+): boolean {
+  return findRegistryToken(tokens, chainId, address)?.hidden === true;
+}
+
+/** `chainId:address` keys for every hidden registry row — the shape
+ *  list filters compare against (same key format as the local hidden
+ *  set in lib/importToken.ts). Pure, unit-tested. */
+export function registryHiddenKeys(tokens: AdminTokenEntry[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of tokens) {
+    if (t.hidden) out.add(`${t.chainId}:${t.address.trim().toLowerCase()}`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

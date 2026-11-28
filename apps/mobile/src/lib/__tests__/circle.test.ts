@@ -65,14 +65,14 @@ describe('decideCircleSupport', () => {
   it('Expo Go is ruled out before the SDK is ever attempted', () => {
     const d = decideCircleSupport({ isWeb: false, isExpoGo: true, configured: true, sdkAvailable: true });
     expect(d.status).toBe('expo-go');
-    expect(d.message).toMatch(/EAS build/i);
+    expect(d.message).toMatch(/installed Stelix app/i);
     expect(d.message).toMatch(/not available in Expo Go/i);
   });
 
   it('unconfigured beats sdk-missing: no App ID means "set up Circle"', () => {
     const d = decideCircleSupport({ isWeb: false, isExpoGo: false, configured: false, sdkAvailable: false });
     expect(d.status).toBe('not-configured');
-    expect(d.message).toMatch(/Set up Circle in admin/i);
+    expect(d.message).toMatch(/not set up yet/i);
   });
 
   it('configured but no SDK means sdk-missing', () => {

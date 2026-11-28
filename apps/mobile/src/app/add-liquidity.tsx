@@ -1,4 +1,4 @@
-/** Add Liquidity — seed the STX/USDC Uniswap V3 pool on Arc Mainnet.
+/** Add Liquidity — seed the STX/USDC Uniswap V3 pool on Arc.
  *
  *  The pool token is resolved from the synced admin registry at
  *  runtime (lib/pool.ts resolvePoolToken) — never a hardcoded
@@ -51,7 +51,7 @@ import {
   type PoolToken,
 } from '../lib/pool';
 import { getSignerForChain } from '../lib/signer';
-import { getChain } from '../lib/chains';
+import { getChain, getChainDisplayName } from '../lib/chains';
 import { fmtNum, fmtPrice } from '../lib/format';
 import { Btn, BottomSheet, Card, SectionTitle } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
@@ -72,7 +72,7 @@ function parseAmount(s: string): number {
 }
 
 export default function AddLiquidity() {
-  const { adminTokens, adminTokensSynced, address: walletAddress, settings, addTx, refreshBalances } = useApp();
+  const { adminTokens, adminTokensSynced, address: walletAddress, settings, addTx, refreshBalances, availableChains } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isWide = width >= 768;
@@ -137,9 +137,9 @@ export default function AddLiquidity() {
         setQuoteBalance(quoteBal === null ? null : Number(formatTokenAmount(quoteBal, quoteToken.decimals)));
         setLoadError(null);
         setPoolLoadedFor(poolToken.address);
-      } catch (e) {
+      } catch {
         if (!cancelled) {
-          setLoadError(e instanceof Error ? e.message : 'Could not load the pool.');
+          setLoadError('Could not load the pool.');
           setPoolLoadedFor(poolToken.address);
         }
       }
@@ -249,7 +249,7 @@ export default function AddLiquidity() {
       fromAddress: walletAddress,
       toAddress: '0x39654A85A4C05127f5Fd6ED22CAeC077A0fB1377',
       toLabel: 'Uniswap V3 position manager',
-      network: `${chain.name}${chain.testnet ? ' (testnet)' : ''}`,
+      network: getChainDisplayName(chain, availableChains),
       rows: [
         { label: 'You add', value: `${fmtNum(baseNum, 4)} ${poolToken.symbol} + ${fmtNum(quoteNum, 2)} ${quoteToken.symbol}` },
         {
@@ -342,8 +342,8 @@ export default function AddLiquidity() {
             <Droplets size={28} color={COLORS.mint} />
             <Text style={styles.title}>No token to add liquidity for yet</Text>
             <Text style={styles.centerBody}>
-              The new STX token has not been deployed and registered yet, so there is no pool to seed. Once it
-              appears in the token registry, you can add its first liquidity here.
+              The new STX token is not available yet, so there is no pool to seed. Once it
+              appears in your assets, you can add its first liquidity here.
             </Text>
             <Btn label="Back" onPress={() => router.back()} />
           </View>
@@ -365,7 +365,7 @@ export default function AddLiquidity() {
             <ChevronLeft size={22} color={COLORS.text} />
           </Pressable>
           <Text style={styles.title}>Liquidity added</Text>
-          <Text style={styles.sub}>Your position is live on Arc Mainnet.</Text>
+          <Text style={styles.sub}>Your position is live on Arc.</Text>
           <Card style={styles.doneCard}>
             <Text style={styles.doneLabel}>Position NFT</Text>
             <Text style={styles.doneValue}>{mintTokenId !== null ? `#${mintTokenId}` : 'See transaction'}</Text>
@@ -408,7 +408,7 @@ export default function AddLiquidity() {
           </Pressable>
           <Text style={styles.title}>Add Liquidity</Text>
           <Text style={styles.sub}>
-            {poolToken.symbol} / {quoteToken.symbol} · {chain.name} · 0.3% fee tier
+            {poolToken.symbol} / {quoteToken.symbol} · {getChainDisplayName(chain, availableChains)} · 0.3% fee tier
           </Text>
 
           {!poolChecked ? (

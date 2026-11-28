@@ -6,8 +6,9 @@ import source from '../../contracts/StelixVault.sol?raw'
 // ---------------------------------------------------------------------------
 // Minimal in-memory D1 stub: implements the subset of SQL the Worker uses
 // (equality WHERE, ORDER BY id/version/created_at/started_at DESC, LIMIT,
-// INSERT / UPDATE / DELETE, COUNT(*) and MAX(version) aggregates, and the
-// two upserts the Worker performs). It is a test double, not production code.
+// INSERT / UPDATE / DELETE, COUNT(*) and MAX(version) aggregates, the
+// two upserts the Worker performs, and PRAGMA table_info(tokens) for the
+// token display-column checks). It is a test double, not production code.
 // ---------------------------------------------------------------------------
 type Row = Record<string, unknown>
 
@@ -56,6 +57,12 @@ class FakeD1 {
   }
 
   select(sql: string, params: unknown[]): Row[] {
+    // PRAGMA table_info(tokens): the worker checks for the tokens.name
+    // (migration 0022) and tokens.hidden (migration 0023) columns
+    // before writing them. Answer with the post-migration column list.
+    if (/PRAGMA\s+table_info\(tokens\)/i.test(sql)) {
+      return ['id', 'symbol', 'chain_id', 'address', 'decimals', 'verified', 'featured', 'sort_order', 'name', 'logo_url', 'hidden'].map((name) => ({ name }))
+    }
     const m = /FROM\s+(\w+)/i.exec(sql)
     if (!m) return []
     let rows = [...this.rows(m[1])]
@@ -335,6 +342,44 @@ describe('Worker API (live endpoints, no sample data)', () => {
     expect(del.status).toBe(200)
     const empty = await call(env, '/api/admin/tokens', { token })
     expect((empty.body.tokens as unknown[]).length).toBe(0)
+  })
+
+  it('tokens: PATCH hidden flag — 0/1 (and boolean) accepted, other values rejected, sync version bumps, /api/sync serves hidden', async () => {
+    const add = await call(env, '/api/admin/tokens', { method: 'POST', token, body: { symbol: 'USDC', chainId: 'arc', address: '0x3600000000000000000000000000000000000000', decimals: 6, verified: true } })
+    expect(add.status).toBe(201)
+    const id = add.body.id as number
+    const syncBefore = await call(env, '/api/sync')
+    expect(syncBefore.body.version).toBe(1) // the add above already bumped it once
+    // Hidden is a display flag, never a delete: the token stays in the
+    // admin list while hidden.
+    const hide = await call(env, `/api/admin/tokens/${id}`, { method: 'PATCH', token, body: { hidden: 1 } })
+    expect(hide.status).toBe(200)
+    expect((db.tables.tokens as { id: number; hidden?: number }[]).find((r) => r.id === id)?.hidden).toBe(1)
+    const syncHidden = await call(env, '/api/sync')
+    expect(syncHidden.body.version).toBe(2)
+    expect((syncHidden.body.tokens as { id: number; hidden?: number }[]).find((t) => t.id === id)?.hidden).toBe(1)
+    const adminList = await call(env, '/api/admin/tokens', { token })
+    expect((adminList.body.tokens as unknown[]).length).toBe(1)
+    const show = await call(env, `/api/admin/tokens/${id}`, { method: 'PATCH', token, body: { hidden: 0 } })
+    expect(show.status).toBe(200)
+    expect((db.tables.tokens as { id: number; hidden?: number }[]).find((r) => r.id === id)?.hidden).toBe(0)
+    const syncShown = await call(env, '/api/sync')
+    expect(syncShown.body.version).toBe(3)
+    expect((syncShown.body.tokens as { id: number; hidden?: number }[]).find((t) => t.id === id)?.hidden).toBe(0)
+    // The admin checkbox sends a boolean — accepted like 0/1.
+    const hideBool = await call(env, `/api/admin/tokens/${id}`, { method: 'PATCH', token, body: { hidden: true } })
+    expect(hideBool.status).toBe(200)
+    expect((db.tables.tokens as { id: number; hidden?: number }[]).find((r) => r.id === id)?.hidden).toBe(1)
+    // Anything else is rejected and changes nothing.
+    for (const bad of [2, -1, 'yes', '1', null]) {
+      const res = await call(env, `/api/admin/tokens/${id}`, { method: 'PATCH', token, body: { hidden: bad } })
+      expect(res.status).toBe(400)
+    }
+    expect((db.tables.tokens as { id: number; hidden?: number }[]).find((r) => r.id === id)?.hidden).toBe(1)
+    const missing = await call(env, '/api/admin/tokens/999999', { method: 'PATCH', token, body: { hidden: 1 } })
+    expect(missing.status).toBe(404)
+    const noAuth = await call(env, `/api/admin/tokens/${id}`, { method: 'PATCH', body: { hidden: 1 } })
+    expect(noAuth.status).toBe(401)
   })
 
   it('chains: create a chain and read it back', async () => {

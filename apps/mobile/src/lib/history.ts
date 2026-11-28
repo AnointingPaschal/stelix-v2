@@ -37,7 +37,7 @@
  * Dust/spam: zero-value transfers and unsolicited tokens are flagged
  * isSpam and hidden by default (filterHistory with showDust=false).
  */
-import { getChain, type ChainConfig } from './chains';
+import { getChain, getChainDisplayName, type ChainConfig } from './chains';
 import { fetchSolanaHistory } from './solana';
 import { fetchDexScreenerToken } from './prices';
 import { kvGet } from './storage';
@@ -716,7 +716,7 @@ export async function fetchHistory(
         error:
           local.length > 0
             ? null
-            : `Could not read Solana history from ${chain.rpcUrl}: ${e instanceof Error ? e.message : String(e)}`,
+            : 'Could not load Solana history. Check your connection and try again.',
         updatedAt: startedAt,
       };
     }
@@ -727,14 +727,13 @@ export async function fetchHistory(
   // Transfer-log scan. No step asks the user for anything, and no
   // key is ever required: with no key at all the Blockscout and
   // log-scan paths still return real transactions.
-  let lastError: string | null = null;
   const bsBase = blockscoutBaseFor(chain);
   if (bsBase) {
     try {
       const txs = await fetchBlockscoutHistory(chain, address, bsBase);
       return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e);
+    } catch {
+      // Fall through to the next source; the user sees one plain message.
     }
   }
   const apiKey = await getExplorerApiKeyAsync();
@@ -758,20 +757,18 @@ export async function fetchHistory(
       try {
         const res = await fetchWithTimeout(url);
         if (!res.ok) {
-          lastError = `Explorer API returned HTTP ${res.status}.`;
           continue;
         }
         const json = await res.json();
         if (json?.status !== '1' || !Array.isArray(json?.result)) {
-          lastError = typeof json?.message === 'string' ? json.message : 'Explorer API returned no transactions.';
           continue;
         }
         const txs = (json.result as ExplorerTx[])
           .map((r) => mapExplorerTx(r, chain, address))
           .sort((a, b) => b.at - a.at);
         return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
-      } catch (e) {
-        lastError = e instanceof Error ? e.message : String(e);
+      } catch {
+        // Fall through to the next source; the user sees one plain message.
       }
     }
   }
@@ -781,8 +778,8 @@ export async function fetchHistory(
   try {
     const txs = await fetchRpcLogHistory(chain, address, { tokenAddresses: opts?.tokenAddresses });
     return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
-  } catch (e) {
-    lastError = e instanceof Error ? e.message : String(e);
+  } catch {
+    // Every source failed; the plain error below is what the user sees.
   }
   // Every on-chain source failed: the local ledger still shows the
   // wallet's own transactions (including pendings) instead of an
@@ -802,7 +799,7 @@ export async function fetchHistory(
     address,
     txs: [],
     status: 'error',
-    error: `Could not load transaction history on ${chain.name} right now (${lastError ?? 'history source unavailable'}). Pull to refresh to try again.`,
+    error: `Could not load transaction history on ${getChainDisplayName(chain)} right now. Pull to refresh to try again.`,
     updatedAt: startedAt,
   };
 }

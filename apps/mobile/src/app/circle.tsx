@@ -1,17 +1,15 @@
 /**
- * Screen — Circle wallet on Arc (User-Controlled Wallet, MPC).
+ * Screen — Circle wallet on Arc.
  *
- * EOA on Arc Mainnet. No seed phrase: the user approves every
- * transaction in the Circle PIN UI. Circle works ONLY in the EAS
- * release / dev build — NOT in Expo Go — and only once a Circle App ID
- * is configured and the admin Worker endpoints are live. Until then
- * this screen says so honestly and creates nothing: no fake wallet,
- * no fake balance.
+ * Wallet on Arc with no seed phrase: the user approves every
+ * transaction with their Circle PIN. Circle works ONLY in the
+ * installed release / dev build — NOT in Expo Go — and only once
+ * Circle is set up. Until then this screen says so honestly and
+ * creates nothing: no fake wallet, no fake balance.
  *
- * Balance is read LIVE from the Arc RPC (existing fetchBalances) —
- * never stored, never invented. SCA / Gas Station are not built yet.
- * Circle UCW alone cannot auto-sell; auto-sell needs StelixVault +
- * keeper (see the Vault screen).
+ * Balance is read live (existing fetchBalances) — never stored,
+ * never invented. This wallet alone cannot auto-sell; auto-sell
+ * needs a Vault lock (see the Vault screen).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -20,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ShieldCheck, Wallet as WalletIcon } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { useCircleWallet } from '../store/CircleWalletContext';
-import { getChain } from '../lib/chains';
+import { getChain, getChainDisplayName } from '../lib/chains';
 import { fetchBalances, type TokenBalance } from '../lib/balances';
 import { isValidEvmAddress } from '../lib/wallet';
 import { fmtNum, fmtUsd } from '../lib/format';
@@ -50,9 +48,9 @@ export default function CircleWalletScreen() {
       // Arc's native gas asset IS USDC (6 decimals) — the native row.
       const native = res.tokens.find((t) => t.address === '') ?? res.tokens.find((t) => t.symbol === 'USDC') ?? null;
       setUsdc(native);
-      if (res.error) setBalanceError(res.error);
-    } catch (e) {
-      setBalanceError(e instanceof Error ? e.message : 'Could not load the Arc balance.');
+      setBalanceError('Could not load the balance. Check your connection and try again.');
+    } catch {
+      setBalanceError('Could not load the balance. Check your connection and try again.');
     } finally {
       setLoadingBalance(false);
     }
@@ -71,8 +69,8 @@ export default function CircleWalletScreen() {
     setLocalError(null);
     try {
       await circle.createWallet();
-    } catch (e) {
-      setLocalError(e instanceof Error ? e.message : 'Circle wallet creation failed.');
+    } catch {
+      setLocalError('Could not create the wallet. Try again.');
     }
   }
 
@@ -80,8 +78,8 @@ export default function CircleWalletScreen() {
     setLocalError(null);
     try {
       await circle.setupPin();
-    } catch (e) {
-      setLocalError(e instanceof Error ? e.message : 'PIN setup failed.');
+    } catch {
+      setLocalError('PIN setup did not work. Try again.');
     }
   }
 
@@ -107,8 +105,8 @@ export default function CircleWalletScreen() {
       setTo('');
       setAmount('');
       await refreshBalance();
-    } catch (e) {
-      setSendError(e instanceof Error ? e.message : 'Circle send failed. No transaction was sent.');
+    } catch {
+      setSendError('Could not send. Nothing was sent.');
     }
   }
 
@@ -119,12 +117,12 @@ export default function CircleWalletScreen() {
       : circle.status === 'checking'
         ? 'Checking…'
         : circle.status === 'expo-go'
-          ? 'EAS build only'
+          ? 'App only'
           : circle.status === 'web'
             ? 'Not on web'
             : circle.status === 'not-configured'
               ? 'Not set up'
-              : 'SDK missing';
+              : 'Not available';
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
@@ -142,20 +140,20 @@ export default function CircleWalletScreen() {
               <ShieldCheck size={18} color={COLORS.mintDark} />
             </View>
             <View style={styles.rowMid}>
-              <Text style={styles.cardTitle}>Circle User-Controlled Wallet</Text>
+              <Text style={styles.cardTitle}>Circle wallet</Text>
               <Text style={styles.cardBody}>
-                Non-custodial MPC wallet on Arc. You approve every transaction with your Circle PIN — there is no seed
-                phrase to back up or lose.
+                A wallet on Arc with no seed phrase. You approve every transaction with your Circle PIN — there is
+                nothing to back up or lose.
               </Text>
             </View>
             <Chip label={statusLabel} tone={statusTone} />
           </View>
           <Text style={styles.status}>{circle.statusMessage}</Text>
           {circle.backendConfigured === false ? (
-            <Text style={styles.warn}>Circle is not configured yet.</Text>
+            <Text style={styles.warn}>Circle is not set up yet.</Text>
           ) : null}
           {circle.backendConfigured === true ? (
-            <Text style={styles.ok}>Circle is configured.</Text>
+            <Text style={styles.ok}>Circle is set up.</Text>
           ) : null}
         </Card>
 
@@ -167,8 +165,7 @@ export default function CircleWalletScreen() {
             <View style={styles.rowMid}>
               <Text style={styles.cardTitle}>Arc wallet</Text>
               <Text style={styles.cardBody}>
-                EOA wallet on Arc Mainnet (chain 5042). Gas is USDC. Smart contract accounts (SCA) and Gas Station
-                are not built yet.
+                Wallet on Arc. Fees are paid in USDC.
               </Text>
             </View>
           </View>
@@ -185,7 +182,7 @@ export default function CircleWalletScreen() {
               <View style={styles.gap} />
               <Btn label={circle.busy ? 'Working…' : 'Create Arc Wallet'} onPress={handleCreateWallet} disabled={circle.busy} loading={circle.busy} />
               <View style={styles.gap} />
-              <Btn label="Set Circle PIN" variant="ghost" onPress={handleSetupPin} disabled={circle.busy} />
+              <Btn label="Set PIN" variant="ghost" onPress={handleSetupPin} disabled={circle.busy} />
               <Text style={styles.hint}>Creating a wallet opens the Circle PIN setup — set your PIN first if asked.</Text>
             </View>
           ) : (
@@ -202,14 +199,14 @@ export default function CircleWalletScreen() {
               )}
               {balanceError ? <Text style={styles.warn}>{balanceError}</Text> : null}
               {usdc && usdc.priceUsd !== null ? (
-                <Text style={styles.hint}>{fmtUsd(usdc.balance * usdc.priceUsd)} · live Arc RPC balance</Text>
+                <Text style={styles.hint}>{fmtUsd(usdc.balance * usdc.priceUsd)} · live balance</Text>
               ) : (
-                <Text style={styles.hint}>Live Arc RPC balance — no price available, so no USD total is shown.</Text>
+                <Text style={styles.hint}>Live balance — no price available, so no USD total is shown.</Text>
               )}
               <View style={styles.gap} />
               <Btn label="Refresh Balance" variant="ghost" onPress={() => void refreshBalance()} disabled={loadingBalance} />
               <View style={styles.gap} />
-              <Btn label="Set / Change Circle PIN" variant="ghost" onPress={handleSetupPin} disabled={circle.busy} />
+              <Btn label="Set / Change PIN" variant="ghost" onPress={handleSetupPin} disabled={circle.busy} />
             </View>
           )}
           {localError ? <Text style={styles.warn}>{localError}</Text> : null}
@@ -220,8 +217,8 @@ export default function CircleWalletScreen() {
           <Card>
             <Text style={styles.cardTitle}>Send USDC on Arc</Text>
             <Text style={styles.cardBody}>
-              Sends from your Circle wallet. You approve the transfer in the Circle PIN UI — nothing is sent until you
-              approve it there.
+              Sends from your Circle wallet. You approve the transfer with your Circle PIN — nothing is sent until
+              you approve it.
             </Text>
             <Text style={styles.label}>RECIPIENT ADDRESS</Text>
             <TextInput
@@ -245,11 +242,11 @@ export default function CircleWalletScreen() {
             {usdc ? <Text style={styles.hint}>Available: {fmtNum(usdc.balance)} USDC</Text> : null}
             {sendError ? <Text style={styles.warn}>{sendError}</Text> : null}
             {sentHash ? (
-              <Text style={styles.ok}>Sent. Tx: {sentHash.slice(0, 12)}…{sentHash.slice(-6)}</Text>
+              <Text style={styles.ok}>Sent.</Text>
             ) : null}
             <View style={styles.gap} />
             <Btn
-              label={circle.busy ? 'Waiting for Circle approval…' : 'Send via Circle'}
+              label={circle.busy ? 'Waiting for approval…' : 'Send'}
               onPress={handleSend}
               disabled={circle.busy || !to || !amount}
               loading={circle.busy}
@@ -258,16 +255,15 @@ export default function CircleWalletScreen() {
         ) : null}
 
         <Card>
-          <Text style={styles.cardTitle}>What Circle cannot do</Text>
+          <Text style={styles.cardTitle}>What this wallet cannot do</Text>
           <Text style={styles.cardBody}>
-            Circle alone cannot auto-sell. A price-target auto-sell needs a StelixVault lock on Arc plus the keeper —
-            the vault is not deployed on Arc yet, so locks via Circle are unavailable until it is. Vault locks still
-            refuse honestly on the Vault screen until then.
+            This wallet cannot sell automatically. To sell automatically when a price target is hit, lock your
+            tokens in the Vault — locking is not available on Arc yet.
           </Text>
-          <Text style={styles.cardBody}>Network: {arc.name} · {arc.explorerUrl}</Text>
+          <Text style={styles.cardBody}>Network: {getChainDisplayName(arc)}</Text>
         </Card>
 
-        <RiskNote text="Circle wallets are non-custodial: Stelix cannot recover your PIN. Crypto prices can fall as well as rise. Only send funds you understand the risks of holding." />
+        <RiskNote text="Stelix cannot recover your PIN. Crypto prices can fall as well as rise. Only send funds you understand the risks of holding." />
       </ScrollView>
     </KeyboardAvoidingView>
   );

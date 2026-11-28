@@ -23,8 +23,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
-import * as Clipboard from 'expo-clipboard';
-import { ChevronLeft, Lock, RefreshCw, Star } from 'lucide-react-native';
+import { ChevronLeft, EyeOff, Lock, RefreshCw, Star } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
 import { isWatched, toggleWatchlist, watchKey as buildWatchKey } from '../../lib/watchlist';
@@ -50,7 +49,9 @@ import {
 } from '../../lib/prices';
 import { bucketMsFor, lastMacd, mergeLivePrice, type ChartTimeframe } from '../../lib/chart';
 import { resolveTokenRef } from '../../lib/tokenResolve';
-import { getChain, VAULT_NOT_DEPLOYED_MESSAGE } from '../../lib/chains';
+import { addImportedToken, removeImportedToken } from '../../lib/balances';
+import { setTokenVisibility } from '../../lib/importToken';
+import { getChain, getChainDisplayName, VAULT_NOT_DEPLOYED_MESSAGE } from '../../lib/chains';
 import { getSignerForChain } from '../../lib/signer';
 import {
   getPoolPrice,
@@ -103,7 +104,7 @@ export default function TokenDetail() {
     address?: string;
     chainId?: string;
   }>();
-  const { tokens, locks, chain: activeChain, address: walletAddress, settings, addLock, addTx, refreshLocks, adminFees, appConfig, adminTokens } = useApp();
+  const { tokens, locks, chain: activeChain, address: walletAddress, settings, addLock, addTx, refreshLocks, refreshBalances, adminFees, appConfig, adminTokens, availableChains } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -510,6 +511,44 @@ export default function TokenDetail() {
     }
   }
 
+  /** Hide this token from My Assets (same action as long-pressing its
+   *  Home row). Display-only: nothing moves, burns or locks — it can
+   *  be brought back from Import Token → Hidden tokens. Only offered
+   *  for a held token with no active lock; the native asset (no
+   *  address) is never hidden. Opens the confirm sheet below; the
+   *  actual hide runs in confirmHideToken. */
+  const [hideConfirmOpen, setHideConfirmOpen] = useState(false);
+  const [hidingToken, setHidingToken] = useState(false);
+
+  async function confirmHideToken() {
+    if (!storeToken || !address || hidingToken) return;
+    setHidingToken(true);
+    try {
+      await setTokenVisibility({
+        chainId,
+        address,
+        token: {
+          chainId,
+          address,
+          symbol: sym,
+          name,
+          decimals: storeToken.decimals,
+          logoUrl: storeToken.logoUrl ?? null,
+        },
+        visible: false,
+        ownerAddress: walletAddress,
+        deps: { addImportedToken, removeImportedToken },
+      });
+      await refreshBalances();
+      setHideConfirmOpen(false);
+      router.back();
+    } catch {
+      // Best-effort: the page stays if hiding failed.
+    } finally {
+      setHidingToken(false);
+    }
+  }
+
   // --- Create Discipline (Bull Lock) — all inline on this screen ---
   // There is no separate lock wizard any more: amount, duration, target
   // and exit plan are set in the card below, "Review & Lock" opens the
@@ -685,28 +724,28 @@ export default function TokenDetail() {
       return;
     }
     if (activeChain.kind !== 'evm') {
-      setLockError('The vault is not available on Solana — the Solana vault is an Anchor program and is not wired yet. Locks are EVM-only for now; no lock was created.');
+      setLockError('Locking is not available on Solana yet. No lock was created.');
       setReviewOpen(false);
       return;
     }
     if (!vaultStatus.deployed) {
-      setLockError(`${vaultStatus.message} (${tokenChain.name}). No on-chain lock can be created yet, and no local-only lock is recorded — a lock that was never submitted is not a lock.`);
+      setLockError(`${vaultStatus.message} (${getChainDisplayName(tokenChain, availableChains)}). No lock was created.`);
       setReviewOpen(false);
       return;
     }
     if (!storeToken || !address) {
-      setLockError('The native asset cannot be locked — the vault locks ERC-20 tokens. Lock an imported token instead of the native asset.');
+      setLockError('This asset cannot be locked. Lock an imported token instead.');
       setReviewOpen(false);
       return;
     }
     if (price === null || entryPrice <= 0) {
-      setLockError('This token has no live price, so no entry price can be recorded on-chain. Try again when a price is available.');
+      setLockError('This token has no live price right now. Try again when a price is available.');
       setReviewOpen(false);
       return;
     }
     const stablecoin = getChain(activeChain.id).exitStablecoinAddress;
     if (!stablecoin) {
-      setLockError(`No exit stablecoin address is registered for ${tokenChain.name}. The lock cannot be created yet.`);
+      setLockError('Locking is not available on this chain yet.');
       setReviewOpen(false);
       return;
     }
@@ -725,8 +764,8 @@ export default function TokenDetail() {
       actionLabel: 'Sign & Create Lock',
       fromAddress: walletAddress,
       toAddress: vaultStatus.address,
-      toLabel: 'StelixVault contract',
-      network: `${tokenChain.name}${tokenChain.testnet ? ' (testnet)' : ''}`,
+      toLabel: 'Vault',
+      network: getChainDisplayName(tokenChain, availableChains),
       rows: [
         { label: 'You lock', value: `${fmtNum(amt)} ${sym} (${fmtUsd(amt * entryPrice)})` },
         { label: 'Unlock date', value: new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) },
@@ -739,7 +778,7 @@ export default function TokenDetail() {
         { label: 'Stelix fee', value: feeLabel },
         { label: 'Network fee', value: 'Estimated at signing' },
       ],
-      warning: 'You approve the token spend, then the lock is created on-chain. The vault must be deployed on this chain — otherwise no lock is created.',
+      warning: 'You approve the token spend, then the lock is created.',
       explorerBase: tokenChain.explorerUrl,
     });
   }
@@ -797,8 +836,8 @@ export default function TokenDetail() {
     try {
       const txHash = await circle.createVaultLock(params);
       await onLockSigned({ hash: txHash, blockNumber: null, lockId: null });
-    } catch (e) {
-      setLockError(e instanceof Error ? e.message : 'Circle lock failed. No lock was created.');
+    } catch {
+      setLockError('The lock could not be created. Please try again.');
     } finally {
       setCircleBusy(false);
     }
@@ -820,7 +859,7 @@ export default function TokenDetail() {
       amount: amt,
       amountRaw: String(amt),
       usd: amt * entryPrice,
-      note: `Locked on-chain until ${new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${targetMultiple ? ` or ${targetMultiple}x` : ''} · vault ${vaultStatus.deployed ? vaultStatus.address : ''}`,
+      note: `Locked until ${new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${targetMultiple ? ` or ${targetMultiple}x` : ''}`,
       at: Date.now(),
       status: 'confirmed',
       isSpam: false,
@@ -851,7 +890,7 @@ export default function TokenDetail() {
           </Pressable>
           <View style={styles.missingInner}>
             <Text style={styles.title}>Token not found</Text>
-            <Text style={styles.missingBody}>This token is not in your wallet and no contract address was given.</Text>
+            <Text style={styles.missingBody}>This token is not in your wallet.</Text>
             <Btn label="Back" onPress={() => router.back()} />
           </View>
         </View>
@@ -1209,8 +1248,7 @@ export default function TokenDetail() {
           <Text style={styles.discHint}>No penalty is ever charged when a price target or the maturity date triggers the exit. Penalty default is {fees.defaultPenaltyPct}%.</Text>
           {!vaultStatus.deployed ? (
             <Text style={styles.vaultWarn}>
-              Not deployed on this chain yet — deploy required ({tokenChain.name}). No on-chain lock can be created yet, and no
-              local-only lock is recorded — a lock that was never submitted is not a lock.
+              {vaultStatus.message} ({getChainDisplayName(tokenChain, availableChains)}).
             </Text>
           ) : null}
           <Btn label="Review & Lock" variant="secondary" onPress={reviewLock} style={styles.reviewBtn} />
@@ -1259,21 +1297,6 @@ export default function TokenDetail() {
                 label="Maturity"
                 value={activeLock ? fmtDate(activeLock.unlockTime) : 'No Active Lock'}
               />
-              {address ? (
-                <Pressable onPress={() => Clipboard.setStringAsync(address)}>
-                  <Text style={styles.addr}>Contract: {address.slice(0, 10)}…{address.slice(-6)} — tap to copy</Text>
-                </Pressable>
-              ) : (
-                <Text style={styles.addr}>Contract: — (native asset)</Text>
-              )}
-            </Card>
-
-            <SectionTitle title="Contract" />
-            <Card>
-              <DataRow label="Address" value={address ? `${address.slice(0, 10)}…${address.slice(-6)}` : '—'} />
-              <DataRow label="Pair" value={market?.pairAddress ? `${market.pairAddress.slice(0, 10)}…${market.pairAddress.slice(-6)}` : '—'} />
-              <DataRow label="DEX" value={tokenChain.dex.split(' ')[0]} />
-              <DataRow label="Chain" value={chainId} />
             </Card>
 
         <View style={styles.actions}>
@@ -1298,23 +1321,41 @@ export default function TokenDetail() {
             <Star size={16} color={watched ? COLORS.navy : COLORS.textMuted} />
             <Text style={styles.iconLabel}>{watched ? 'Watching' : 'Watchlist'}</Text>
           </Pressable>
+          {storeToken && address && !activeLock ? (
+            <Pressable style={styles.iconBtn} onPress={() => setHideConfirmOpen(true)}>
+              <EyeOff size={16} color={COLORS.textMuted} />
+              <Text style={styles.iconLabel}>Hide token</Text>
+            </Pressable>
+          ) : null}
         </View>
+
+        {/* Hide confirm — display-only: nothing moves, burns or locks. */}
+        <BottomSheet visible={hideConfirmOpen} onClose={() => setHideConfirmOpen(false)} title={`Hide ${sym}?`}>
+          <View>
+            <Text style={styles.sheetText}>
+              {sym} will disappear from My Assets. Nothing moves — bring it back from Import Token → Hidden tokens.
+            </Text>
+            <View style={styles.sheetBtns}>
+              <Btn label="Cancel" variant="ghost" onPress={() => setHideConfirmOpen(false)} style={styles.sheetBtn} />
+              <Btn label={hidingToken ? 'Hiding…' : 'Hide'} variant="danger" onPress={() => void confirmHideToken()} disabled={hidingToken} style={styles.sheetBtn} />
+            </View>
+          </View>
+        </BottomSheet>
 
         {/* Review sheet — opens from "Review & Lock". Confirming here
             opens the signing modal below (or the Circle PIN UI on Arc). */}
         <BottomSheet visible={reviewOpen} onClose={() => setReviewOpen(false)} title="Review your lock">
           <View style={styles.reviewCard}>
             <ReviewRow label="Token" value={`${fmtNum(amt)} ${sym} (${fmtUsd(amt * entryPrice)})`} />
-            <ReviewRow label="Chain" value={`${tokenChain.name}${tokenChain.testnet ? ' (testnet)' : ''}`} />
+            <ReviewRow label="Chain" value={getChainDisplayName(tokenChain, availableChains)} />
             <ReviewRow
               label="Wallet"
               value={
                 useCircleLock && circle?.activeWallet
-                  ? `Circle Arc · ${circle.activeWallet.address.slice(0, 6)}…${circle.activeWallet.address.slice(-4)}`
+                  ? `Arc wallet · ${circle.activeWallet.address.slice(0, 6)}…${circle.activeWallet.address.slice(-4)}`
                   : `Self-custody · ${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`
               }
             />
-            <ReviewRow label="Vault contract" value={vaultStatus.deployed ? vaultStatus.address : 'Not deployed yet — deploy required'} />
             <ReviewRow label="Unlock date" value={new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} />
             <ReviewRow label="Target" value={targetPrice ? `${targetMultiple}x · ${fmtPrice(targetPrice)}` : 'None — date lock'} />
             <ReviewRow label="Exit" value={targetPrice ? (autoSell ? exitLabel : 'Unlock to wallet') : 'Unlock to wallet'} />
@@ -1329,11 +1370,11 @@ export default function TokenDetail() {
           <Text style={styles.sentence}>{lockSummarySentence(preview, exitLabel)}</Text>
           <Text style={styles.reviewHint}>
             {useCircleLock
-              ? 'Review the terms above, then confirm — the Circle PIN UI will ask you to approve the token approval and the lock, one at a time. Nothing is submitted until you approve both.'
+              ? 'Review the terms above, then confirm — you will be asked to approve the token approval and the lock, one at a time. Nothing is submitted until you approve both.'
               : 'Review the terms above, then confirm in the signing sheet — your session password authorises the lock.'}
           </Text>
           <Btn
-            label={useCircleLock ? (circleBusy ? 'Waiting for Circle approval…' : 'Confirm with Circle') : 'Confirm Lock'}
+            label={useCircleLock ? (circleBusy ? 'Waiting for approval…' : 'Confirm') : 'Confirm Lock'}
             variant="mint"
             onPress={() => void confirmLock()}
             disabled={circleBusy}
@@ -1468,6 +1509,9 @@ const styles = StyleSheet.create({
   iconBtn: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   iconLabel: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   iconRow: { flexDirection: 'row', gap: 20, justifyContent: 'center', marginTop: 14 },
+  sheetBtn: { flex: 1 },
+  sheetBtns: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  sheetText: { color: COLORS.text, fontSize: 14, lineHeight: 20 },
   indValue: { color: COLORS.textMuted, fontSize: 11, fontWeight: '700' },
   indValues: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 8 },
   inner: { padding: 12 },

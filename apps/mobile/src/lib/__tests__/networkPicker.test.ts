@@ -9,7 +9,7 @@ import { CHAINS, getChain } from '../chains';
 import { buildNetworkOptions, selectableChain } from '../networkPicker';
 
 describe('buildNetworkOptions', () => {
-  it('lists every active chain, Arc Mainnet first (default), with mainnet + native in the sub', () => {
+  it('lists every active chain, Arc first (default), with native in the sub and no network-type word', () => {
     const opts = buildNetworkOptions(CHAINS, 'arc-mainnet');
     expect(opts.map((o) => o.key)).toEqual([
       'arc-mainnet', 'bnb', 'base', 'ethereum', 'polygon', 'solana', 'plasma', 'pi',
@@ -18,9 +18,9 @@ describe('buildNetworkOptions', () => {
     expect(arc.selected).toBe(true);
     expect(arc.disabled).toBe(false);
     expect(arc.badge).toBeUndefined();
-    expect(arc.sub).toContain('Mainnet');
-    expect(arc.sub).toContain('Native: USDC');
-    expect(arc.sub).toContain('Default');
+    expect(arc.label).toBe('Arc');
+    expect(arc.sub).toBe('USDC');
+    expect(arc.sub).not.toMatch(/mainnet|testnet/i);
   });
 
   it('coming-soon chains are shown, disabled, badged — never selected, even when active', () => {
@@ -37,8 +37,9 @@ describe('buildNetworkOptions', () => {
     const plasma = opts.find((x) => x.key === 'plasma')!;
     expect(plasma.disabled).toBe(false);
     expect(plasma.badge).toBeUndefined();
-    expect(plasma.sub).toContain('Mainnet');
-    expect(plasma.sub).toContain('Native: XPL');
+    expect(plasma.label).toBe('Plasma');
+    expect(plasma.sub).toBe('XPL');
+    expect(plasma.sub).not.toMatch(/mainnet|testnet/i);
   });
 
   it('Arc Mainnet is shown and selectable (the default)', () => {

@@ -302,7 +302,7 @@ describe('vault on-chain calls record on broadcast only', () => {
   it('createLock records nothing when the vault is not deployed', async () => {
     VAULT_ADDRESSES['bnb'] = null;
     const { signer } = makeVaultSigner();
-    await expect(createLockOnChain(signer, lockParams)).rejects.toThrow(/Not deployed/);
+    await expect(createLockOnChain(signer, lockParams)).rejects.toThrow(/Locking is not available on this chain yet/);
     expect(await listLocalTxs(FROM, 'bnb')).toHaveLength(0);
   });
 
@@ -355,7 +355,7 @@ describe('vault on-chain calls record on broadcast only', () => {
     const { signer } = makeVaultSigner();
     await expect(
       claimMaturedOnChain(signer, 'bnb', 3, null, { ...meta, type: 'claim' }),
-    ).rejects.toThrow(/Not deployed/);
+    ).rejects.toThrow(/Locking is not available on this chain yet/);
     expect(await listLocalTxs(FROM, 'bnb')).toHaveLength(0);
   });
 });

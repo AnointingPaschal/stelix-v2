@@ -185,7 +185,7 @@ describe('pollAttestation', () => {
     expect(calls).toBe(3);
   });
 
-  it('times out with a message that keeps the burn hash usable', async () => {
+  it('times out with a plain message telling the user to try collecting again later', async () => {
     const fetchFn = jest.fn(async () => ({
       ok: true,
       status: 200,
@@ -193,7 +193,7 @@ describe('pollAttestation', () => {
     }));
     await expect(
       pollAttestation({ sourceDomain: 0, txHash: '0x123', fetchFn, pollIntervalMs: 10, timeoutMs: 25 }),
-    ).rejects.toThrow(/burned on the source chain/);
+    ).rejects.toThrow(/not ready to collect yet/);
   });
 });
 

@@ -23,7 +23,7 @@ export async function getSignerForChain(
 ): Promise<ethers.Wallet | ethers.HDNodeWallet> {
   const chain = getChain(chainId);
   if (chain.kind !== 'evm' || chain.chainId === null) {
-    throw new Error(`${chain.name} is not an EVM chain — it has no ethers signer.`);
+    throw new Error('Sending is not available on this network.');
   }
   const wallet = await unlockWallet(password);
   if (!wallet) throw new Error('No wallet stored on this device.');

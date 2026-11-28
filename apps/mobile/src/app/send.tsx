@@ -14,6 +14,7 @@ import { ChevronDown, Clipboard as ClipboardIcon } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { getChainDisplayName } from '../lib/chains';
 import { fmtNum, fmtUsd } from '../lib/format';
 import { isValidEvmAddress } from '../lib/wallet';
 import { getSignerForChain } from '../lib/signer';
@@ -29,7 +30,7 @@ import {
 } from '../components/SignTransactionModal';
 
 export default function Send() {
-  const { tokens, chain, address, settings, addTx, refreshBalances } = useApp();
+  const { tokens, chain, address, settings, addTx, refreshBalances, availableChains } = useApp();
   const insets = useSafeAreaInsets();
 
   const spendable = tokens.filter((t) => !t.isSpam);
@@ -74,7 +75,7 @@ export default function Send() {
     if (!token) return;
     setFormError('');
     if (chain.kind !== 'evm') {
-      setFormError('Sending is not available on Solana — signed sends are wired for EVM chains only. No transaction was sent.');
+      setFormError('Sending is not available on Solana yet. No transaction was sent.');
       return;
     }
     if (!isValidEvmAddress(to)) {
@@ -110,7 +111,7 @@ export default function Send() {
         fromAddress: address,
         toAddress: to,
         toLabel: 'Recipient',
-        network: `${chain.name}${chain.testnet ? ' (testnet)' : ''}`,
+        network: getChainDisplayName(chain, availableChains),
         rows: [
           { label: 'You send', value: `${fmtNum(amt)} ${token.symbol}` },
           { label: 'Value', value: token.price === null ? 'Price unavailable' : fmtUsd(amt * token.price) },
@@ -122,10 +123,9 @@ export default function Send() {
         ],
         explorerBase: chain.explorerUrl,
       });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setFeeError(msg);
-      setFormError(`Could not estimate the network fee: ${msg}`);
+    } catch {
+      setFeeError('Could not estimate the network fee.');
+      setFormError('Could not estimate the network fee. Try again.');
     } finally {
       setEstimating(false);
     }
@@ -173,7 +173,7 @@ export default function Send() {
           <ScreenHeader title="Transfer Assets" onBack={() => router.back()} />
           <View style={styles.inner}>
             <Text style={styles.emptyTitle}>Nothing to send yet</Text>
-            <Text style={styles.emptyBody}>You have no tokens on {chain.name}. Receive funds first.</Text>
+            <Text style={styles.emptyBody}>You have no tokens on {getChainDisplayName(chain, availableChains)}. Receive funds first.</Text>
             <Btn label="Back to Home" variant="ghost" onPress={() => router.replace('/(tabs)')} style={styles.emptyBtn} />
           </View>
         </View>
@@ -192,7 +192,7 @@ export default function Send() {
         <View style={styles.chainPill}>
           <View style={styles.netDot} />
           <Text style={styles.chainText}>
-            {chain.name} · Native: {chain.nativeSymbol}
+            {getChainDisplayName(chain, availableChains)} · Native: {chain.nativeSymbol}
           </Text>
         </View>
 

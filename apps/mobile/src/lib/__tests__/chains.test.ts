@@ -156,6 +156,6 @@ describe('vault contract registry', () => {
     const s = getVaultDeploymentStatus('arc-mainnet');
     expect(s.deployed).toBe(false);
     if (!s.deployed) expect(s.message).toBe(VAULT_NOT_DEPLOYED_MESSAGE);
-    expect(() => requireVaultAddress('arc-mainnet')).toThrow(/Not deployed on this chain yet/);
+    expect(() => requireVaultAddress('arc-mainnet')).toThrow(/Locking is not available on this chain yet/);
   });
 });

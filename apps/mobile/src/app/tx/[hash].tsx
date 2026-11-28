@@ -18,7 +18,7 @@ import { COLORS } from '../../theme';
 import { BottomNav } from '../../components/AppShell';
 import { Skeleton } from '../../components/ui';
 import { useApp } from '../../store/AppContext';
-import { EVM_NATIVE_RPC_DECIMALS, getChain } from '../../lib/chains';
+import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName } from '../../lib/chains';
 import { fmtDateTime, fmtNum, fmtUsd, shortAddress } from '../../lib/format';
 import type { TxRecord } from '../../lib/history';
 
@@ -51,7 +51,7 @@ function kindLabel(kind: TxRecord['kind']): string {
 
 export default function TransactionDetail() {
   const { hash, chainId } = useLocalSearchParams<{ hash: string; chainId?: string }>();
-  const { allHistory, tokens, address: myAddress } = useApp();
+  const { allHistory, tokens, address: myAddress, availableChains } = useApp();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isWide = width >= 768;
@@ -235,8 +235,7 @@ export default function TransactionDetail() {
             </Row>
             <Row label="Network">
               <Text style={styles.value}>
-                {chain.name}
-                {chain.testnet ? ' · Testnet' : ''}
+                {getChainDisplayName(chain, availableChains)}
               </Text>
             </Row>
             <Row label="Block">

@@ -1,4 +1,4 @@
-/** Bridge USDC — move native USDC between supported chains (Circle CCTP V2).
+/** Bridge USDC — move native USDC between supported chains.
  *
  *  USDC ONLY. Three steps, each explained before signing:
  *   1. Burn — approve + burn USDC on the source chain (one signing).
@@ -83,7 +83,7 @@ export default function Bridge() {
   const [phase, setPhase] = useState<Phase>('form');
   const [burnHash, setBurnHash] = useState<string | null>(null);
   const [attestation, setAttestation] = useState<Attestation | null>(null);
-  const [mintHash, setMintHash] = useState<string | null>(null);
+  const [, setMintHash] = useState<string | null>(null);
   const [pollError, setPollError] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [burnModal, setBurnModal] = useState<SignTxRequest | null>(null);
@@ -227,7 +227,7 @@ export default function Bridge() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setPollError(e instanceof Error ? e.message : 'Confirmation check failed.');
+        setPollError('Confirmation check failed. Trying again.');
       })
       .finally(() => clearInterval(tick));
     return () => {
@@ -285,16 +285,16 @@ export default function Bridge() {
       return;
     }
     if (speed === 'fast' && fastFeeAmount === null) {
-      setFormError('The Fast fee could not be fetched — switch to Standard and try again.');
+      setFormError('The Fast fee is unavailable — switch to Standard and try again.');
       return;
     }
     if (!feeSplit) return;
     setBurnModal({
       title: 'Confirm Bridge',
-      actionLabel: 'Sign & Burn USDC',
+      actionLabel: 'Sign & Send USDC',
       fromAddress: address,
       toAddress: CCTP_V2_ADDRESSES.tokenMessenger,
-      toLabel: 'Circle TokenMessenger',
+      toLabel: 'USDC bridge',
       network: source.name,
       rows: [
         { label: 'You send', value: `${fmtNum(amt, 2)} USDC · ${source.name}` },
@@ -325,7 +325,7 @@ export default function Bridge() {
         { label: 'Recipient', value: 'Your own address' },
       ],
       warning:
-        'Burning is one-way until you collect: the USDC is burned here and can only be minted on the destination with the confirmation. Keep the burn transaction from History until the USDC arrives.',
+        'This is step 1 of 2: your USDC leaves here first, then you collect it on the destination. Keep this transaction in History until the USDC arrives.',
       explorerBase: getChain(source.id).explorerUrl,
     });
   }
@@ -363,7 +363,7 @@ export default function Bridge() {
       amount: amt,
       amountRaw: amountRaw?.toString() ?? '0',
       usd: amt,
-      note: `Bridged ${fmtNum(amt, 2)} USDC ${source.name} → ${dest.name} (burn ${shortHash(res.hash)})`,
+      note: `Bridged ${fmtNum(amt, 2)} USDC ${source.name} → ${dest.name}`,
       at: Date.now(),
       status: 'confirmed',
       isSpam: false,
@@ -381,7 +381,7 @@ export default function Bridge() {
       actionLabel: 'Sign & Collect USDC',
       fromAddress: address,
       toAddress: CCTP_V2_ADDRESSES.messageTransmitter,
-      toLabel: 'Circle MessageTransmitter',
+      toLabel: 'USDC bridge',
       network: dest.name,
       rows: [
         { label: 'You receive', value: `${fmtNum(receiveHuman, 2)} USDC · ${dest.name}` },
@@ -389,7 +389,7 @@ export default function Bridge() {
           label: `Gas on ${dest.name} (est.)`,
           value: mintGas !== null ? `${fmtNum(parseFloat(mintGas.feeNative), 6)} ${mintGas.symbol}` : 'Estimated at signing',
         },
-        { label: 'Burn transaction', value: shortHash(burnHash ?? '') },
+        { label: 'Step 1 transaction', value: shortHash(burnHash ?? '') },
         { label: 'Recipient', value: 'Your own address' },
       ],
       explorerBase: getChain(dest.id).explorerUrl,
@@ -414,7 +414,7 @@ export default function Bridge() {
       amount: receiveHuman,
       amountRaw: receiveRaw?.toString() ?? '0',
       usd: receiveHuman,
-      note: `Received ${fmtNum(receiveHuman, 2)} USDC on ${dest.name} (bridge collect ${shortHash(res.hash)})`,
+      note: `Received ${fmtNum(receiveHuman, 2)} USDC on ${dest.name}`,
       at: Date.now(),
       status: 'confirmed',
       isSpam: false,
@@ -440,7 +440,7 @@ export default function Bridge() {
         {chains.length < 2 ? (
           <EmptyState
             title="Bridging is not available right now"
-            body="USDC bridging needs at least two supported chains. Only Arc, Ethereum, Base, Polygon and Plasma can send or receive USDC — BNB cannot, because it has no native USDC to bridge."
+            body="USDC bridging needs at least two supported chains. Only Arc, Ethereum, Base, Polygon and Plasma can send or receive USDC — BNB cannot, because it has no USDC to bridge."
             actionLabel="Back to Swap"
             onAction={() => router.back()}
           />
@@ -523,8 +523,8 @@ export default function Bridge() {
               {speed === 'fast' && source?.fastAsSource ? (
                 <Text style={styles.hint}>
                   {fastFeeAmount !== null
-                    ? `Fast fee ≈ ${fmtNum(Number(ethers.formatUnits(fastFeeAmount, USDC_DECIMALS)), 4)} USDC, taken from what you receive. Live rate, fetched just now.`
-                    : 'Fast fee could not be fetched — switch to Standard to continue.'}
+                    ? `Fast fee ≈ ${fmtNum(Number(ethers.formatUnits(fastFeeAmount, USDC_DECIMALS)), 4)} USDC, taken from what you receive. Live rate, checked just now.`
+                    : 'Fast fee is unavailable — switch to Standard to continue.'}
                 </Text>
               ) : (
                 <Text style={styles.hint}>
@@ -586,13 +586,12 @@ export default function Bridge() {
               <Card style={styles.card}>
                 <Text style={styles.waitTitle}>Waiting for confirmation…</Text>
                 <Text style={styles.hint}>
-                  Burned {fmtNum(amt, 2)} USDC on {source?.name ?? ''}. Confirmation usually takes seconds
+                  Sent {fmtNum(amt, 2)} USDC from {source?.name ?? ''}. Confirmation usually takes seconds
                   from Arc and up to about 20 minutes from Ethereum or Base — this page keeps checking.
                 </Text>
                 <Text style={styles.waitTime}>
                   {waitMins > 0 ? `${waitMins}m ` : ''}{waitSecs}s
                 </Text>
-                <Text style={styles.hint}>Burn transaction: {shortHash(burnHash ?? '')}</Text>
                 {pollError ? <Text style={styles.formError}>{pollError}</Text> : null}
                 <Btn label="Stop checking" variant="ghost" onPress={() => setPhase('form')} style={{ marginTop: 12 }} />
               </Card>
@@ -602,7 +601,7 @@ export default function Bridge() {
               <Card style={styles.card}>
                 <Text style={styles.waitTitle}>Ready to collect</Text>
                 <Text style={styles.hint}>
-                  The burn is confirmed. {fmtNum(receiveHuman ?? 0, 2)} USDC is waiting for you on{' '}
+                  Your USDC is ready to collect. {fmtNum(receiveHuman ?? 0, 2)} USDC is waiting for you on{' '}
                   {dest?.name ?? ''} — collect it now (destination gas applies).
                 </Text>
                 <View style={styles.spacer} />
@@ -614,11 +613,9 @@ export default function Bridge() {
               <Card style={styles.card}>
                 <Text style={styles.waitTitle}>USDC received</Text>
                 <Text style={styles.hint}>
-                  {fmtNum(receiveHuman ?? 0, 2)} USDC arrived on {dest?.name ?? ''}. Both legs are
+                  {fmtNum(receiveHuman ?? 0, 2)} USDC arrived on {dest?.name ?? ''}. Both steps are
                   recorded in History.
                 </Text>
-                <Text style={styles.hint}>Burn: {shortHash(burnHash ?? '')}</Text>
-                <Text style={styles.hint}>Collect: {shortHash(mintHash ?? '')}</Text>
                 <View style={styles.spacer} />
                 <Btn label="Done" onPress={() => router.back()} />
               </Card>
@@ -639,7 +636,7 @@ export default function Bridge() {
               >
                 <View style={styles.pickMid}>
                   <Text style={styles.pickName}>{c.name}</Text>
-                  <Text style={styles.pickSub}>Native USDC · Circle CCTP</Text>
+                  <Text style={styles.pickSub}>Native USDC</Text>
                 </View>
               </Pressable>
             );

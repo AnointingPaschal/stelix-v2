@@ -258,10 +258,10 @@ export function toOnChainCreateLockParams(
   const totalPct = p.ladder.reduce((s, x) => s + x.percent, 0);
   if (totalPct > 100) throw new Error(`Ladder stages must total at most 100% (currently ${totalPct}%).`);
   if (p.breakMode === 'penalty' && (p.penaltyBps < 500 || p.penaltyBps > 1000)) {
-    throw new Error('Penalty locks must use a penalty of 5–10% (500–1000 bps).');
+    throw new Error('Penalty locks must use a penalty of 5–10%.');
   }
   if (p.breakMode !== 'penalty' && p.penaltyBps !== 0) {
-    throw new Error('Only Penalty locks carry a penaltyBps value.');
+    throw new Error('Only penalty locks carry a penalty.');
   }
   const entryPrice = usdToWei(p.entryPriceUsd);
   return {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseSortOrder } from './tokenEdit'
+import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from './tokenEdit'
 
 describe('parseSortOrder', () => {
   it('accepts plain digits, including 0', () => {
@@ -49,5 +49,22 @@ describe('normalizeDisplaySymbol', () => {
     expect(normalizeDisplaySymbol('')).toBeNull()
     expect(normalizeDisplaySymbol('   ')).toBeNull()
     expect(normalizeDisplaySymbol('x'.repeat(33))).toBeNull()
+  })
+})
+
+describe('parseHidden', () => {
+  it('accepts 0/1 numbers and booleans', () => {
+    expect(parseHidden(0)).toBe(0)
+    expect(parseHidden(1)).toBe(1)
+    expect(parseHidden(false)).toBe(0)
+    expect(parseHidden(true)).toBe(1)
+  })
+  it('rejects 2, negatives, strings, null and undefined', () => {
+    expect(parseHidden(2)).toBeNull()
+    expect(parseHidden(-1)).toBeNull()
+    expect(parseHidden('1')).toBeNull()
+    expect(parseHidden('yes')).toBeNull()
+    expect(parseHidden(null)).toBeNull()
+    expect(parseHidden(undefined)).toBeNull()
   })
 })
