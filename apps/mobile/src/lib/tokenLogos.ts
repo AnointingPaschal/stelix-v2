@@ -49,7 +49,11 @@ export interface TokenLogoResult {
 
 type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 
-const CACHE_KEY = 'stelix_token_logos_v1';
+// v2: v1 entries cached the wrong native logo for Arc (the CoinGecko
+// USDC image) from before 'arc-mainnet' was added to the Trust Wallet
+// folder map. Bumping the key drops every stale entry so the next
+// resolve re-runs against the fixed map.
+const CACHE_KEY = 'stelix_token_logos_v2';
 const FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const NONE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const FETCH_TIMEOUT_MS = 8000;

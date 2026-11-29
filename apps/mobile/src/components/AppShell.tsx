@@ -30,8 +30,10 @@ import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { useCircleWalletOptional } from '../store/CircleWalletContext';
 import { getChainDisplayName } from '../lib/chains';
+import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { shortAddress } from '../lib/format';
 import { BottomSheet, NetworkSheet } from './ui';
+import { TabIcon } from './TabIcon';
 import { TokenLogo } from './TokenLogo';
 
 /** Wallet pill + chain pill. With showBack, a back chevron sits at the
@@ -74,7 +76,12 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
         <Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>
-          <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
+          {/* Chain pill shows the CHAIN logo, never the native-token
+              logo: on Arc the native asset is USDC, so resolving the
+              native token falls back to the USDC "$" image. The Trust
+              Wallet chain info logo is passed directly (no resolve,
+              no cache) — navy circle, white A on Arc. */}
+          <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(chain.id) ?? undefined} />
           <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(chain, availableChains)}</Text>
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
@@ -187,7 +194,9 @@ const TABS = [
 
 /** Bottom nav for stack screens — the same 5 tabs, icons, labels,
  *  colours and height (60 + safe-area insets) as the native tab bar
- *  in (tabs)/_layout.tsx. Highlights the current route. */
+ *  in (tabs)/_layout.tsx. Icons go through the shared TabIcon (soft
+ *  mint pill on the active tab), so the nav never changes its look
+ *  between tab and stack screens. Highlights the current route. */
 export function BottomNav() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
@@ -210,7 +219,7 @@ export function BottomNav() {
             accessibilityState={{ selected: active }}
             accessibilityLabel={label}
           >
-            <Icon size={24} color={color} />
+            <TabIcon icon={Icon} active={active} />
             <Text style={[styles.navLabel, { color }]}>{label}</Text>
           </Pressable>
         );
@@ -246,7 +255,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderTopColor: COLORS.border,
     borderTopWidth: 1,
+    elevation: 10,
     flexDirection: 'row',
+    shadowColor: '#0B1220',
+    shadowOffset: { height: -6, width: 0 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
   },
   navLabel: { fontSize: 11, fontWeight: '700', marginTop: 2 },
   navTab: { alignItems: 'center', flex: 1, justifyContent: 'center' },
