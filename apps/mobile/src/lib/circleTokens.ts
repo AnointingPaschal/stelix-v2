@@ -5,11 +5,12 @@
  * place: never hand-add registry rows for these tokens and never
  * duplicate the list in a second file.
  *
- * The list (2026-11-29, Item 2): USDC, EURC, USYC and cirBTC appear BY
- * DEFAULT with verified badges — no import needed. USDC is the Arc
- * native gas asset, so it already appears as the native row (address
- * '') and is NOT re-added here as an ERC-20 row; the three ERC-20 rows
- * this module adds are EURC, USYC and cirBTC.
+ * The list (2026-11-29, Item 2, USYC removed 2026-11-29 at the user's
+ * instruction): USDC, EURC and cirBTC appear BY DEFAULT with verified
+ * badges — no import needed. USDC is the Arc native gas asset, so it
+ * already appears as the native row (address '') and is NOT re-added
+ * here as an ERC-20 row; the two ERC-20 rows this module adds are
+ * EURC and cirBTC.
  *
  * Addresses verified live on Arc Mainnet (chain 5042) via eth_call /
  * eth_getCode on https://rpc.mainnet.arc.io, 2026-11-29 (name / symbol /
@@ -22,26 +23,29 @@
  *          is the Arc TESTNET EURC — never use it on mainnet.
  *   USYC   0x8a5D989Bbb96929F689B0200f435f53dA42bF490, "US Yield Coin",
  *          6 dec, totalSupply 0 on Arc (minimal proxy, 183 bytes).
- *          LISTING ONLY in this item: its balance shows if held, but
- *          no buy / redeem / yield flow is built here — that is a
- *          later, eligibility-gated item.
+ *          VERIFIED but NOT LISTED: removed from the default list
+ *          2026-11-29 at the user's instruction ("Remove usyc") — it
+ *          showed at $0.00 with no price and no logo. The address is
+ *          kept here (and pinned in tests) so a held USYC balance
+ *          still resolves, and the admin-gated yield feature below
+ *          still has its contracts. No buy / redeem / yield flow is
+ *          built here — that is a later, eligibility-gated item.
  *   cirBTC 0x171A4217b86A807A64eB94757Db6849fb4bDbAA0,
  *          "Circle Wrapped Bitcoin", 8 dec, totalSupply ~5,224.32.
  *
  * Logos go through the existing TokenLogo resolver (lib/tokenLogos):
  * EURC resolves via Trust Wallet (arc folder, 200) and GeckoTerminal
- * (euro-coin); cirBTC resolves via GeckoTerminal (circle-wrapped-btc);
- * USYC resolves NOWHERE yet (no Trust Wallet logo, no DexScreener pair,
- * no GeckoTerminal entry — totalSupply is 0, so no pool exists) and
- * shows the letter fallback until a source carries it. No logo URL is
- * invented here.
+ * (euro-coin); cirBTC resolves via GeckoTerminal (circle-wrapped-btc).
+ * USYC resolves NOWHERE (no Trust Wallet logo, no DexScreener pair,
+ * no GeckoTerminal entry — totalSupply is 0, so no pool exists); it is
+ * no longer listed, so the letter fallback never shows for it. No logo
+ * URL is invented here.
  *
  * Zero-balance handling: these are pinned default verified tokens, so
  * they show at $0.00 like the pinned stables — the resolver marks them
  * as ordinary (non-discovered) rows, so the zero-balance discovered-row
  * pruning in balances.ts (dropZeroBalanceDiscoveredRows) never hides
- * them. USYC reads 0 for everyone today (totalSupply 0) and shows
- * honestly as $0.00.
+ * them.
  *
  * ARC — ADMIN-GATED, DEFAULT OFF (2026-11-29 correction): ARC has NOT
  * launched. Circle minted 10B ARC at genesis but has not launched it
@@ -110,12 +114,11 @@ export const CIRCLE_CIRBTC_DEF: CircleDefaultTokenDef = {
   coingeckoId: 'circle-wrapped-btc',
 };
 
-/** The four default Circle tokens, in display order. USDC first: it is
+/** The three default Circle tokens, in display order. USDC first: it is
  *  the native row on Arc, and the Circle screen lists it first. */
 export const CIRCLE_DEFAULT_TOKEN_DEFS: CircleDefaultTokenDef[] = [
   CIRCLE_USDC_DEF,
   CIRCLE_EURC_DEF,
-  CIRCLE_USYC_DEF,
   CIRCLE_CIRBTC_DEF,
 ];
 
@@ -123,7 +126,6 @@ export const CIRCLE_DEFAULT_TOKEN_DEFS: CircleDefaultTokenDef[] = [
  *  it is already the native row on Arc). */
 export const CIRCLE_DEFAULT_ERC20_DEFS: CircleDefaultTokenDef[] = [
   CIRCLE_EURC_DEF,
-  CIRCLE_USYC_DEF,
   CIRCLE_CIRBTC_DEF,
 ];
 
@@ -274,8 +276,8 @@ export interface CircleDefaultTokensDeps {
 }
 
 /**
- * The pinned Circle ERC-20 rows for one chain's balance list: EURC,
- * USYC and cirBTC on Arc Mainnet, plus ARC when the gate allows it.
+ * The pinned Circle ERC-20 rows for one chain's balance list: EURC
+ * and cirBTC on Arc Mainnet, plus ARC when the gate allows it.
  * Every other chain returns [] — these tokens exist only on Arc.
  *
  * Rows are verified BY DEFAULT (unless the admin registry explicitly

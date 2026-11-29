@@ -44,7 +44,7 @@ export default function CircleWalletScreen() {
   // switch is on, and its content is the honest unavailable state
   // (no yield figures, no buy / redeem — see lib/circleTokens.ts).
   const usycYieldGate = app?.circleUsycYield ?? circle.circleUsycYield;
-  // Full default token list (USDC native row + EURC / USYC / cirBTC,
+  // Full default token list (USDC native row + EURC / cirBTC,
   // plus ARC when the gate allows it) — balances read live from the
   // Arc RPC via the shared list (lib/circleTokens.ts), never stored.
   const [tokens, setTokens] = useState<TokenBalance[]>([]);
@@ -406,9 +406,6 @@ export default function CircleWalletScreen() {
                           {t.verified ? <BadgeCheck size={13} color={COLORS.mintDark} /> : null}
                         </View>
                         <Text style={styles.tokenName} numberOfLines={1}>{t.name}</Text>
-                        {t.symbol === 'USYC' ? (
-                          <Text style={styles.tokenNote}>Buying and redeeming USYC is not available yet.</Text>
-                        ) : null}
                       </View>
                       <View style={styles.tokenRight}>
                         <Text style={styles.tokenBalance} numberOfLines={1}>
@@ -650,7 +647,6 @@ const styles = StyleSheet.create({
   tokenMid: { flex: 1, minWidth: 0 },
   tokenName: { color: COLORS.textMuted, fontSize: 12, marginTop: 1 },
   tokenNameRow: { alignItems: 'center', flexDirection: 'row', gap: 5 },
-  tokenNote: { color: COLORS.textMuted, fontSize: 11, lineHeight: 15, marginTop: 2 },
   tokenRight: { alignItems: 'flex-end', flexShrink: 1 },
   tokenRow: {
     alignItems: 'center',

@@ -1163,7 +1163,7 @@ export async function fetchBalances(
   // auto-discovery run BEFORE balances are read, so the new rows get
   // balances and prices in the same pass. Both are silent on failure.
   const stables = await resolveDefaultStables(chain, imported, registryTokens ?? []);
-  // Circle default tokens (EURC / USYC / cirBTC, plus ARC when the
+  // Circle default tokens (EURC / cirBTC, plus ARC when the
   // admin gate allows it) — the SAME shared list the Circle wallet
   // screen shows, so the custodial Arc view lists them too with no
   // duplicated list and no hand-added registry rows. Pinned verified

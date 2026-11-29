@@ -77,10 +77,10 @@ describe('Circle default token defs (verified Arc Mainnet addresses)', () => {
     });
   });
 
-  it('lists the four defaults in order, USDC first', () => {
-    expect(CIRCLE_DEFAULT_TOKEN_DEFS.map((d) => d.symbol)).toEqual(['USDC', 'EURC', 'USYC', 'cirBTC']);
+  it('lists the three defaults in order, USDC first', () => {
+    expect(CIRCLE_DEFAULT_TOKEN_DEFS.map((d) => d.symbol)).toEqual(['USDC', 'EURC', 'cirBTC']);
     // The balance-list rows exclude USDC: it is already the native row.
-    expect(CIRCLE_DEFAULT_ERC20_DEFS.map((d) => d.symbol)).toEqual(['EURC', 'USYC', 'cirBTC']);
+    expect(CIRCLE_DEFAULT_ERC20_DEFS.map((d) => d.symbol)).toEqual(['EURC', 'cirBTC']);
   });
 });
 
@@ -113,13 +113,13 @@ describe('ARC gate', () => {
 
   it('getCircleDefaultTokens appends ARC only when the gate allows it', () => {
     expect(getCircleDefaultTokens(CIRCLE_ARC_GATE_OFF).map((d) => d.symbol)).toEqual([
-      'USDC', 'EURC', 'USYC', 'cirBTC',
+      'USDC', 'EURC', 'cirBTC',
     ]);
     const on = getCircleDefaultTokens(gate({ enabled: true, address: VALID_ARC_ADDRESS }));
-    expect(on.map((d) => d.symbol)).toEqual(['USDC', 'EURC', 'USYC', 'cirBTC', 'ARC']);
-    expect(on[4]).toEqual({ symbol: 'ARC', name: 'Arc', address: VALID_ARC_ADDRESS, decimals: null });
+    expect(on.map((d) => d.symbol)).toEqual(['USDC', 'EURC', 'cirBTC', 'ARC']);
+    expect(on[3]).toEqual({ symbol: 'ARC', name: 'Arc', address: VALID_ARC_ADDRESS, decimals: null });
     expect(getCircleDefaultTokens(gate({ enabled: true, address: 'bogus' })).map((d) => d.symbol)).toEqual([
-      'USDC', 'EURC', 'USYC', 'cirBTC',
+      'USDC', 'EURC', 'cirBTC',
     ]);
   });
 });
@@ -168,9 +168,9 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
     await expect(resolveCircleDefaultTokens(BNB, imported, registry)).resolves.toEqual([]);
   });
 
-  it('returns EURC / USYC / cirBTC on Arc Mainnet, verified, pinned (not discovered)', async () => {
+  it('returns EURC / cirBTC on Arc Mainnet, verified, pinned (not discovered)', async () => {
     const rows = await resolveCircleDefaultTokens(ARC, imported, registry);
-    expect(rows.map((r) => r.symbol)).toEqual(['EURC', 'USYC', 'cirBTC']);
+    expect(rows.map((r) => r.symbol)).toEqual(['EURC', 'cirBTC']);
     for (const r of rows) {
       expect(r.chainId).toBe('arc-mainnet');
       expect(r.verified).toBe(true);
@@ -182,10 +182,6 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
       address: '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',
       decimals: 6,
       coingeckoId: 'euro-coin',
-    });
-    expect(rows.find((r) => r.symbol === 'USYC')).toMatchObject({
-      address: '0x8a5D989Bbb96929F689B0200f435f53dA42bF490',
-      decimals: 6,
     });
     expect(rows.find((r) => r.symbol === 'cirBTC')).toMatchObject({
       address: '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0',
@@ -211,23 +207,23 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
       },
     ];
     const rows = await resolveCircleDefaultTokens(ARC, already, registry);
-    expect(rows.map((r) => r.symbol)).toEqual(['USYC', 'cirBTC']);
+    expect(rows.map((r) => r.symbol)).toEqual(['cirBTC']);
   });
 
   it('skips a registry-hidden token', async () => {
     const hidden: RegistryTokenInput[] = [
       {
         chainId: 'arc-mainnet',
-        address: CIRCLE_USYC_DEF.address,
-        symbol: 'USYC',
-        decimals: 6,
+        address: CIRCLE_CIRBTC_DEF.address,
+        symbol: 'cirBTC',
+        decimals: 8,
         verified: true,
         sortOrder: 0,
         hidden: true,
       },
     ];
     const rows = await resolveCircleDefaultTokens(ARC, imported, hidden);
-    expect(rows.map((r) => r.symbol)).toEqual(['EURC', 'cirBTC']);
+    expect(rows.map((r) => r.symbol)).toEqual(['EURC']);
   });
 
   it('an admin-unverified registry row removes the verified badge', async () => {
@@ -243,7 +239,7 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
     ];
     const rows = await resolveCircleDefaultTokens(ARC, imported, unverified);
     expect(rows.find((r) => r.symbol === 'EURC')?.verified).toBe(false);
-    expect(rows.find((r) => r.symbol === 'USYC')?.verified).toBe(true);
+    expect(rows.find((r) => r.symbol === 'cirBTC')?.verified).toBe(true);
   });
 
   it('ARC: off by default, on only with a valid address, metadata read on-chain', async () => {
@@ -259,7 +255,7 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
         resolveArcMetadata: async () => ({ symbol: 'ARC', name: 'Arc', decimals: 18 }),
       },
     );
-    expect(on.map((r) => r.symbol)).toEqual(['EURC', 'USYC', 'cirBTC', 'ARC']);
+    expect(on.map((r) => r.symbol)).toEqual(['EURC', 'cirBTC', 'ARC']);
     expect(on.find((r) => r.symbol === 'ARC')).toMatchObject({
       address: VALID_ARC_ADDRESS,
       decimals: 18,
@@ -290,7 +286,7 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
         },
       },
     );
-    expect(rows.map((r) => r.symbol)).toEqual(['EURC', 'USYC', 'cirBTC']);
+    expect(rows.map((r) => r.symbol)).toEqual(['EURC', 'cirBTC']);
   });
 });
 

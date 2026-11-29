@@ -1,10 +1,14 @@
 /** Wallet setup — the single entry point from the Home Wallets sheet.
  *  The sheet itself has only "Wallet 1" (tap to copy) and one
  *  "Import / Create wallet" row; that row opens this page, which has
- *  exactly TWO buttons: "Create new wallet" (-> /create) and
- *  "Import existing wallet" (-> /import). There is no separate Switch
- *  Wallet / Create New Wallet row in the sheet any more (removed
- *  2026-11-27 at the user's instruction).
+ *  THREE options: "Create new wallet" (-> /create), "Import existing
+ *  wallet" (-> /import), and "Circle wallet" (-> /circle, where the
+ *  Circle wallet is created with a PIN — no seed phrase). The Circle
+ *  card is the only way to reach Circle creation: the Circle row in
+ *  the Wallets sheet is hidden until a Circle wallet exists, so
+ *  without this card a Circle wallet could never be created.
+ *  There is no separate Switch Wallet / Create New Wallet row in the
+ *  sheet any more (removed 2026-11-27 at the user's instruction).
  *
  *  The warning is kept verbatim: new wallets are added alongside the
  *  existing ones — nothing is replaced. Removing a wallet later deletes
@@ -12,7 +16,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, Plus } from 'lucide-react-native';
+import { KeyRound, Plus, ShieldCheck } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
@@ -51,6 +55,19 @@ export default function WalletSetup() {
         </View>
         <View style={styles.gap} />
         <Btn label="Import existing wallet" variant="ghost" onPress={() => router.push('/import')} />
+      </Card>
+      <Card style={styles.choice}>
+        <View style={styles.choiceRow}>
+          <View style={styles.icon}>
+            <ShieldCheck size={18} color={COLORS.mintDark} />
+          </View>
+          <View style={styles.choiceMid}>
+            <Text style={styles.choiceTitle}>Circle wallet</Text>
+            <Text style={styles.choiceBody}>A wallet on Arc with no seed phrase. You approve every transaction with your Circle PIN.</Text>
+          </View>
+        </View>
+        <View style={styles.gap} />
+        <Btn label="Create Circle wallet" onPress={() => router.push('/circle')} />
       </Card>
       <Text style={styles.warn}>
         New wallets are added alongside your existing ones — nothing is replaced. Removing a wallet later deletes it from this device, so back up its seed phrase first.
