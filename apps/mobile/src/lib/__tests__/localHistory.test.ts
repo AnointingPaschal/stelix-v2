@@ -5,6 +5,7 @@ import {
   clearAllLocalHistory,
   listAllPendingLocalTxs,
   listLocalTxs,
+  listLocalTxsForChain,
   pollPendingLocalTxs,
   pruneLocalTxs,
   recordLocalTx,
@@ -54,6 +55,19 @@ function mockRpc(receipts: Record<string, { status: string; blockNumber: string 
 }
 
 describe('recordLocalTx / listLocalTxs', () => {
+  it('listLocalTxsForChain merges every wallet on the chain, newest first, deduped by hash', async () => {
+    const w1 = freshWallet();
+    const w2 = freshWallet();
+    await recordLocalTx(makeTx({ wallet: w1, chain: 'arc-mainnet', hash: '0xaaa1', timestamp: NOW }));
+    await recordLocalTx(makeTx({ wallet: w2, chain: 'arc-mainnet', hash: '0xaaa2', timestamp: NOW + 1000 }));
+    await recordLocalTx(makeTx({ wallet: w1, chain: 'bnb', hash: '0xbbb1', timestamp: NOW + 2000 }));
+    // Same hash recorded under the second wallet is one row, not two.
+    await recordLocalTx(makeTx({ wallet: w2, chain: 'arc-mainnet', hash: '0xaaa1', timestamp: NOW + 3000 }));
+    const rows = await listLocalTxsForChain('arc-mainnet');
+    expect(rows.map((r) => r.hash)).toEqual(['0xaaa2', '0xaaa1']);
+    expect(rows).not.toContainEqual(expect.objectContaining({ hash: '0xbbb1' }));
+  });
+
   it('records a tx as pending and lists it newest-first', async () => {
     const wallet = freshWallet();
     const rec = await recordLocalTx(makeTx({ wallet, chain: 'arc', hash: '0xaaa1' }));

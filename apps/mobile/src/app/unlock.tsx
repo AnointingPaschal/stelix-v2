@@ -1,15 +1,15 @@
 /** Screen 5 — Unlock / Welcome Back (v1): lock icon in a navy rounded
  *  square, "Welcome Back", PASSWORD label, password field, fingerprint,
- *  Unlock Wallet navy button, Factory Reset App red text. Password is
- *  verified against the encrypted key in SecureStore (see lib/wallet).
+ *  Unlock Wallet navy button.
  *
- *  Errors are shown INLINE on the page. Never use Alert.alert here:
- *  on react-native-web Alert.alert is an empty no-op, so a wrong password
- *  used to look like a silent dead button (same 2026-11-26 bug as
- *  create/import). Factory Reset is a two-step inline confirm for the
- *  same reason. After 5 failed attempts unlocking is really locked out
- *  for 30 seconds (countdown shown) — the old copy promised a delay
- *  that nothing enforced. */
+ *  No red text anywhere on this screen: a failed unlock shows a neutral
+ *  grey inline message, never red and never technical. Never use
+ *  Alert.alert here: on react-native-web Alert.alert is an empty no-op,
+ *  so a wrong password used to look like a silent dead button (same
+ *  2026-11-26 bug as create/import). After 5 failed attempts unlocking
+ *  is really locked out for 30 seconds — the Unlock button itself shows
+ *  the live countdown, so no separate warning text is needed. There is
+ *  no reset action on this screen. */
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
@@ -18,8 +18,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Fingerprint, Lock } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn, centeredContent } from '../components/ui';
-import { unlockWallet, wipeWallet } from '../lib/wallet';
-import { kvDelete, kvGet, kvSet, wipeLocalData } from '../lib/storage';
+import { unlockWallet } from '../lib/wallet';
+import { kvDelete, kvGet, kvSet } from '../lib/storage';
 import { useApp } from '../store/AppContext';
 
 const LOCKOUT_AFTER_FAILS = 5;
@@ -30,7 +30,7 @@ const LOCKOUT_MS = 30_000;
 const LOCKOUT_KEY = 'stelix_unlock_lockout_v1';
 
 export default function Unlock() {
-  const { setUnlocked, settings, resetState } = useApp();
+  const { setUnlocked, settings } = useApp();
   const insets = useSafeAreaInsets();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -38,7 +38,6 @@ export default function Unlock() {
   const [lockedUntil, setLockedUntil] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
   // Biometrics are only offered when the Settings toggle is on AND the
   // device actually has enrolled biometrics. The old screen always
   // showed the button — even with biometrics off or on a device without
@@ -154,17 +153,6 @@ export default function Unlock() {
     }
   }
 
-  async function factoryReset() {
-    await wipeWallet();
-    // The old reset wiped the wallet keys but left imported tokens,
-    // the address book, watchlist and settings behind — and the app
-    // context still believed a wallet was onboarded, so the splash
-    // routed back to Unlock with no wallet at all.
-    await wipeLocalData();
-    resetState();
-    router.replace('/onboarding');
-  }
-
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
       <View style={[styles.root, centeredContent, { paddingTop: 48 + insets.top, paddingBottom: 32 + insets.bottom }]}>
@@ -189,13 +177,6 @@ export default function Unlock() {
           editable={!lockedOut && !busy}
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        {lockedOut ? (
-          <Text style={styles.fails}>Locked — try again in {lockoutSecs}s.</Text>
-        ) : fails > 0 ? (
-          <Text style={styles.fails}>
-            {fails} failed attempt{fails > 1 ? 's' : ''} — unlocking locks for 30 seconds after {LOCKOUT_AFTER_FAILS}.
-          </Text>
-        ) : null}
 
         <View style={styles.spacer} />
         {bioAvailable ? (
@@ -205,20 +186,6 @@ export default function Unlock() {
           </Pressable>
         ) : null}
         <Btn label={lockedOut ? `Locked — ${lockoutSecs}s` : 'Unlock Wallet'} onPress={unlockWithPassword} loading={busy} disabled={lockedOut} />
-        {confirmReset ? (
-          <View style={styles.resetConfirm}>
-            <Text style={styles.resetHint}>
-              This removes the wallet from this device. Your seed phrase is the only recovery — Stelix cannot reset
-              your password.
-            </Text>
-            <Btn label="Yes, Remove Wallet" variant="danger" onPress={() => void factoryReset()} />
-            <Btn label="Cancel" variant="ghost" onPress={() => setConfirmReset(false)} style={styles.resetCancel} />
-          </View>
-        ) : (
-          <Pressable onPress={() => setConfirmReset(true)} style={styles.reset}>
-            <Text style={styles.resetText}>Factory Reset App</Text>
-          </Pressable>
-        )}
       </View>
     </KeyboardAvoidingView>
   );
@@ -228,15 +195,14 @@ const styles = StyleSheet.create({
   bio: { alignItems: 'center', gap: 6, marginBottom: 16 },
   bioText: { color: COLORS.textMuted, fontSize: 12, fontWeight: '600' },
   error: {
-    backgroundColor: COLORS.redSoft,
+    backgroundColor: COLORS.bgMuted,
     borderRadius: 12,
-    color: COLORS.red,
+    color: COLORS.textMuted,
     fontSize: 12,
     lineHeight: 17,
     marginTop: 8,
     padding: 10,
   },
-  fails: { color: COLORS.red, fontSize: 12, marginTop: 8 },
   input: {
     borderColor: COLORS.border,
     borderRadius: 16,
@@ -255,11 +221,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 56,
   },
-  reset: { alignItems: 'center', marginTop: 16 },
-  resetCancel: { marginTop: 8 },
-  resetConfirm: { gap: 4, marginTop: 16 },
-  resetHint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginBottom: 8, textAlign: 'center' },
-  resetText: { color: COLORS.red, fontSize: 14, fontWeight: '700' },
   root: { backgroundColor: COLORS.bg, flex: 1, padding: 16 },
   spacer: { flex: 1 },
   sub: { color: COLORS.textMuted, fontSize: 14, lineHeight: 20, marginTop: 6 },

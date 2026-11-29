@@ -7,7 +7,7 @@
  * text is cleared or becomes invalid, and a valid paste fires exactly
  * one fetch after the debounce.
  */
-import { kvGet, kvSet } from './storage';
+import { kvDelete, kvGet, kvSet } from './storage';
 import type { ImportedToken } from './balances';
 
 export const CONTRACT_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -288,6 +288,22 @@ export async function removeHiddenTokenMeta(
   const key = hiddenTokenKey(chainId, address);
   const next = metas.filter((m) => hiddenTokenKey(m.chainId, m.address) !== key);
   if (next.length !== metas.length) await saveHiddenTokenMetas(next, ownerAddress);
+}
+
+/** Delete one wallet's hidden-token set and its saved display details
+ *  (used when that wallet is removed from this device). Other
+ *  wallets' hidden sets are untouched. Never throws. */
+export async function clearHiddenTokensForWallet(ownerAddress: string): Promise<void> {
+  try {
+    await kvDelete(hiddenTokensKey(ownerAddress));
+  } catch {
+    // ignore — best-effort cleanup
+  }
+  try {
+    await kvDelete(hiddenTokenMetaKey(ownerAddress));
+  } catch {
+    // ignore — best-effort cleanup
+  }
 }
 
 /** Persistence behind a visibility toggle, injected so this module

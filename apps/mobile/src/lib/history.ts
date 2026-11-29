@@ -40,8 +40,9 @@
 import { getChain, getChainDisplayName, type ChainConfig } from './chains';
 import { fetchSolanaHistory } from './solana';
 import { fetchDexScreenerToken } from './prices';
-import { kvGet } from './storage';
-import { listLocalTxs, type LocalTxRecord, type LocalTxType } from './localHistory';
+import { kvGet, kvSet } from './storage';
+import { DEFAULT_HISTORY_SETTINGS, type HistorySettings } from './adminSync';
+import { listLocalTxs, listLocalTxsForChain, type LocalTxRecord, type LocalTxType } from './localHistory';
 
 export type TxKind = 'sent' | 'received' | 'swap' | 'lock' | 'unlock' | 'autosell' | 'break' | 'claim' | 'approve' | 'other';
 export type TxStatus = 'confirmed' | 'pending' | 'failed' | 'unknown';
@@ -51,6 +52,11 @@ export interface TxRecord {
   hash: string;
   kind: TxKind;
   token: string;
+  /** Token contract address, or null for the chain's native asset.
+   *  Drives the row's logo (see the History screen). Absent on rows
+   *  built before this field existed — the screen treats a missing
+   *  address as "no logo", never as an error. */
+  tokenAddress?: string | null;
   amount: number; // token units (float, display only)
   amountRaw: string;
   usd: number | null; // null when no live price was available
@@ -69,6 +75,11 @@ export interface HistoryResult {
   txs: TxRecord[];
   status: 'ok' | 'error';
   error: string | null;
+  /** Plain-language note when past activity could only be partly
+   *  loaded (e.g. the on-chain source was unreachable, so only the
+   *  app's own recent activity is shown). Null when fully loaded.
+   *  Never a raw error — the screen shows this as-is. */
+  notice: string | null;
   updatedAt: number;
 }
 
@@ -117,7 +128,7 @@ interface BlockscoutTokenTransfer {
   from?: unknown;
   to?: unknown;
   timestamp?: string;
-  token?: { symbol?: string; decimals?: string | number; name?: string };
+  token?: { symbol?: string; decimals?: string | number; name?: string; address?: unknown };
   total?: { value?: string };
   transaction_hash?: string;
 }
@@ -146,6 +157,7 @@ function mapBlockscoutTransfer(raw: BlockscoutTokenTransfer, chain: ChainConfig,
     hash,
     kind,
     token: raw.token?.symbol ?? chain.nativeSymbol,
+    tokenAddress: bsAddress(raw.token?.address) || null,
     amount,
     amountRaw: value,
     usd: null,
@@ -174,6 +186,7 @@ function mapBlockscoutTx(raw: BlockscoutTx, chain: ChainConfig, address: string)
     hash,
     kind,
     token: chain.nativeSymbol,
+    tokenAddress: null,
     amount,
     amountRaw: value,
     usd: null,
@@ -188,21 +201,30 @@ function mapBlockscoutTx(raw: BlockscoutTx, chain: ChainConfig, address: string)
   return rec;
 }
 
-/** Keyless Blockscout v2 history. Token transfers first, then
- *  native transactions; a tx that appears in both (Arc's native USDC
- *  is also its ERC-20 view) is kept once, as the token transfer. */
-async function fetchBlockscoutHistory(chain: ChainConfig, address: string, baseUrl?: string): Promise<TxRecord[]> {
+/** Keyless Blockscout v2 history. Token transfers and native
+ *  transactions are fetched INDEPENDENTLY: if one endpoint is
+ *  unreachable (or answers with a challenge page instead of JSON —
+ *  Arc's explorer does this from some networks), the other still
+ *  returns its rows instead of the whole source failing. A tx that
+ *  appears in both (Arc's native USDC is also its ERC-20 view) is
+ *  kept once, as the token transfer. Throws only when BOTH fail. */
+async function fetchBlockscoutHistory(chain: ChainConfig, address: string, baseUrl?: string): Promise<{ txs: TxRecord[]; partial: boolean }> {
   const base = (baseUrl ?? chain.explorerUrl).replace(/\/$/, '');
-  const [ttRes, txRes] = await Promise.all([
-    fetchWithTimeout(`${base}/api/v2/addresses/${address}/token-transfers?type=ERC-20`),
-    fetchWithTimeout(`${base}/api/v2/addresses/${address}/transactions`),
+  const readEndpoint = async (url: string): Promise<unknown> => {
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) throw new Error(`Blockscout returned HTTP ${res.status}.`);
+    return res.json();
+  };
+  const [ttSettled, txSettled] = await Promise.allSettled([
+    readEndpoint(`${base}/api/v2/addresses/${address}/token-transfers?type=ERC-20`),
+    readEndpoint(`${base}/api/v2/addresses/${address}/transactions`),
   ]);
-  if (!ttRes.ok) throw new Error(`Blockscout token-transfers returned HTTP ${ttRes.status}.`);
-  if (!txRes.ok) throw new Error(`Blockscout transactions returned HTTP ${txRes.status}.`);
-  const ttJson = await ttRes.json();
-  const txJson = await txRes.json();
+  if (ttSettled.status === 'rejected' && txSettled.status === 'rejected') {
+    throw new Error('Blockscout history is unreachable right now.');
+  }
   const out: TxRecord[] = [];
   const seen = new Set<string>();
+  const ttJson = ttSettled.status === 'fulfilled' ? (ttSettled.value as { items?: unknown[] }) : null;
   for (const item of (ttJson?.items ?? []) as BlockscoutTokenTransfer[]) {
     const rec = mapBlockscoutTransfer(item, chain, address);
     if (rec) {
@@ -210,12 +232,13 @@ async function fetchBlockscoutHistory(chain: ChainConfig, address: string, baseU
       seen.add(rec.hash);
     }
   }
+  const txJson = txSettled.status === 'fulfilled' ? (txSettled.value as { items?: unknown[] }) : null;
   for (const item of (txJson?.items ?? []) as BlockscoutTx[]) {
     const rec = mapBlockscoutTx(item, chain, address);
     if (rec && !seen.has(rec.hash)) out.push(rec);
   }
   out.sort((a, b) => b.at - a.at);
-  return out;
+  return { txs: out, partial: ttSettled.status === 'rejected' || txSettled.status === 'rejected' };
 }
 
 export function getExplorerApiKey(): string | null {
@@ -262,6 +285,7 @@ interface ExplorerTx {
   from: string;
   to: string;
   value: string;
+  contractAddress?: string;
   tokenSymbol?: string;
   tokenName?: string;
   tokenDecimal?: string;
@@ -313,7 +337,7 @@ const LOCAL_KIND_MAP: Record<LocalTxType, TxKind> = {
   claim: 'claim',
   approve: 'approve',
   // A bridge burn is shown as 'other' — same as the bridge screen's
-  // own History entry (app/bridge.tsx), which carries the detail.
+  // own History entry (app/(tabs)/bridge.tsx), which carries the detail.
   bridge: 'other',
   other: 'other',
 };
@@ -327,6 +351,7 @@ export function localTxToTxRecord(local: LocalTxRecord): TxRecord {
     hash: local.hash,
     kind: LOCAL_KIND_MAP[local.type] ?? 'other',
     token: local.tokenSymbol,
+    tokenAddress: local.tokenAddress,
     amount: Number.isFinite(amount) ? amount : 0,
     amountRaw: local.amountRaw,
     usd: null,
@@ -344,7 +369,12 @@ export function localTxToTxRecord(local: LocalTxRecord): TxRecord {
 export function mergeHistoryTxs(local: LocalTxRecord[], onChain: TxRecord[]): TxRecord[] {
   const locals = [...local].sort((a, b) => b.timestamp - a.timestamp).map(localTxToTxRecord);
   const seen = new Set(locals.map((r) => r.hash.toLowerCase()));
-  return [...locals, ...onChain.filter((t) => !seen.has(t.hash.toLowerCase()))];
+  const merged = [...locals, ...onChain.filter((t) => !seen.has(t.hash.toLowerCase()))];
+  // Newest first across BOTH sources: a local record must not outrank
+  // a newer on-chain row just because it came from the local ledger.
+  // The sort is stable, so equal timestamps keep local rows first.
+  merged.sort((a, b) => b.at - a.at);
+  return merged;
 }
 
 /** Row-state label + tone for the History screen (and the tx detail
@@ -379,6 +409,7 @@ function mapExplorerTx(raw: ExplorerTx, chain: ChainConfig, address: string): Tx
     hash: raw.hash,
     kind,
     token: raw.tokenSymbol ?? chain.nativeSymbol,
+    tokenAddress: raw.contractAddress ?? null,
     amount: Number.isFinite(amount) ? amount : 0,
     amountRaw,
     usd: null, // priced by the caller/store when a live price exists
@@ -491,15 +522,18 @@ interface TokenMeta {
 
 /** symbol()/decimals() for one token contract, read on-chain.
  *  Falls back to DexScreener for the symbol and 18 decimals so one
- *  unreadable contract never kills the whole scan. */
-async function fetchTokenMeta(chain: ChainConfig, tokenAddress: string): Promise<TokenMeta> {
+ *  unreadable contract never kills the whole scan. `rpcUrl` is the
+ *  admin-set History RPC endpoint when one is configured, else the
+ *  chain's default public RPC. */
+async function fetchTokenMeta(chain: ChainConfig, tokenAddress: string, rpcUrl?: string): Promise<TokenMeta> {
+  const rpc = rpcUrl ?? chain.rpcUrl;
   const fallbackSymbol = `${tokenAddress.slice(0, 6)}…${tokenAddress.slice(-4)}`;
   let symbol: string | null = null;
   let decimals: number | null = null;
   try {
     const [symRes, decRes] = await Promise.all([
-      rpcCall(chain.rpcUrl, 'eth_call', [{ to: tokenAddress, data: SYMBOL_SELECTOR }, 'latest']),
-      rpcCall(chain.rpcUrl, 'eth_call', [{ to: tokenAddress, data: DECIMALS_SELECTOR }, 'latest']),
+      rpcCall(rpc, 'eth_call', [{ to: tokenAddress, data: SYMBOL_SELECTOR }, 'latest']),
+      rpcCall(rpc, 'eth_call', [{ to: tokenAddress, data: DECIMALS_SELECTOR }, 'latest']),
     ]);
     symbol = typeof symRes === 'string' ? decodeAbiString(symRes) : null;
     decimals = typeof decRes === 'string' ? decodeUint(decRes) : null;
@@ -521,11 +555,12 @@ async function fetchBlockTimeMs(
   chain: ChainConfig,
   blockNumberHex: string,
   cache: Map<string, number>,
+  rpcUrl?: string,
 ): Promise<number> {
   const cached = cache.get(blockNumberHex);
   if (cached !== undefined) return cached;
   try {
-    const block = (await rpcCall(chain.rpcUrl, 'eth_getBlockByNumber', [blockNumberHex, false])) as {
+    const block = (await rpcCall(rpcUrl ?? chain.rpcUrl, 'eth_getBlockByNumber', [blockNumberHex, false])) as {
       timestamp?: string;
     } | null;
     const ms = block?.timestamp ? parseInt(block.timestamp, 16) * 1000 : 0;
@@ -543,16 +578,19 @@ function topicAddress(topic: string): string {
 
 /** Keyless token-transfer history from the public RPC: Transfer logs
  *  for the chain's known stablecoins, newest first. `tokenAddresses`
- *  overrides the chain's stablecoin list when the caller knows more
- *  contracts (e.g. the wallet's imported tokens). Only token
- *  transfers are visible this way — native coin sends leave no log.
- *  Throws when the RPC refuses log queries, so the caller can report
- *  the failure instead of showing an empty list as if it were fact. */
+ *  adds the caller's contracts (e.g. the wallet's imported tokens) to
+ *  the scan list. `rpcUrl` replaces the chain's default public RPC —
+ *  it is the admin-set History endpoint when one is configured.
+ *  Only token transfers are visible this way — native coin sends
+ *  leave no log. Throws when the RPC refuses log queries, so the
+ *  caller can report the failure instead of showing an empty list as
+ *  if it were fact. */
 export async function fetchRpcLogHistory(
   chain: ChainConfig,
   address: string,
-  opts?: { tokenAddresses?: string[]; maxTxs?: number },
+  opts?: { tokenAddresses?: string[]; maxTxs?: number; rpcUrl?: string },
 ): Promise<TxRecord[]> {
+  const rpcUrl = opts?.rpcUrl ?? chain.rpcUrl;
   const configured = [
     ...(opts?.tokenAddresses ?? []),
     ...Object.values(chain.stablecoins ?? {}),
@@ -563,7 +601,7 @@ export async function fetchRpcLogHistory(
     throw new Error(`No known token contracts to scan for history on ${chain.name}.`);
   }
   const me = address.toLowerCase();
-  const latestHex = (await rpcCall(chain.rpcUrl, 'eth_blockNumber', [])) as string;
+  const latestHex = (await rpcCall(rpcUrl, 'eth_blockNumber', [])) as string;
   let toBlock = parseInt(latestHex, 16);
   if (!Number.isFinite(toBlock) || toBlock <= 0) throw new Error('RPC returned no latest block.');
   const maxTxs = opts?.maxTxs ?? 50;
@@ -578,7 +616,7 @@ export async function fetchRpcLogHistory(
     const fromBlock = Math.max(0, toBlock - pageSize + 1);
     let logs: RpcLog[];
     try {
-      const res = (await rpcCall(chain.rpcUrl, 'eth_getLogs', [
+      const res = (await rpcCall(rpcUrl, 'eth_getLogs', [
         {
           fromBlock: `0x${fromBlock.toString(16)}`,
           toBlock: `0x${toBlock.toString(16)}`,
@@ -606,7 +644,7 @@ export async function fetchRpcLogHistory(
       const tokenAddress = (log.address ?? '').toLowerCase();
       let meta = metaCache.get(tokenAddress);
       if (!meta) {
-        meta = await fetchTokenMeta(chain, tokenAddress);
+        meta = await fetchTokenMeta(chain, tokenAddress, rpcUrl);
         metaCache.set(tokenAddress, meta);
       }
       let value = 0n;
@@ -617,13 +655,14 @@ export async function fetchRpcLogHistory(
       }
       const amount = Number(value) / 10 ** meta.decimals;
       if (!Number.isFinite(amount)) continue;
-      const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache);
+      const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache, rpcUrl);
       const kind: TxKind = from === me ? 'sent' : 'received';
       const rec: TxRecord = {
         id: dedupeKey,
         hash: log.transactionHash,
         kind,
         token: meta.symbol,
+        tokenAddress,
         amount,
         amountRaw: value.toString(),
         usd: null,
@@ -644,21 +683,162 @@ export async function fetchRpcLogHistory(
   return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* On-device on-chain history cache (admin History control).         */
+/*                                                                    */
+/* When the admin turns the cache on, fetched on-chain rows are kept */
+/* on-device (kv storage, same store as the local ledger) keyed by   */
+/* chain + wallet, and reused while fresh instead of calling the     */
+/* endpoint on every History open. A stale entry is still kept as a  */
+/* fallback when a fresh fetch fails, so the screen shows last-known */
+/* rows with a note instead of going blank. The local ledger is      */
+/* never cached here — it is already on-device and always read fresh.*/
+/* ------------------------------------------------------------------ */
+
+/** Fresh for this long; older entries trigger a fresh fetch. */
+export const HISTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const HISTORY_CACHE_KEY_PREFIX = 'stelix_history_cache_v1';
+
+function historyCacheKey(chainId: string, address: string): string {
+  return `${HISTORY_CACHE_KEY_PREFIX}:${chainId}:${address.toLowerCase()}`;
+}
+
+export interface CachedOnChainHistory {
+  txs: TxRecord[];
+  savedAt: number;
+}
+
+export async function readCachedOnChainHistory(
+  chainId: string,
+  address: string,
+): Promise<CachedOnChainHistory | null> {
+  try {
+    const raw = await kvGet(historyCacheKey(chainId, address));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { txs, savedAt } = parsed as { txs?: unknown; savedAt?: unknown };
+    if (!Array.isArray(txs) || typeof savedAt !== 'number') return null;
+    const rows = txs.filter(
+      (t): t is TxRecord =>
+        !!t && typeof t === 'object' && typeof (t as TxRecord).hash === 'string',
+    );
+    return { txs: rows, savedAt };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedOnChainHistory(
+  chainId: string,
+  address: string,
+  txs: TxRecord[],
+  savedAt: number = Date.now(),
+): Promise<void> {
+  try {
+    await kvSet(historyCacheKey(chainId, address), JSON.stringify({ txs, savedAt }));
+  } catch {
+    // Cache persistence is best-effort; history still renders.
+  }
+}
+
+/** Admin History controls, resolved defensively: an unknown mode or a
+ *  non-http(s) endpoint falls back to the defaults, never to a crash. */
+export function resolveHistorySettings(settings?: HistorySettings | null): HistorySettings {
+  if (!settings) return { ...DEFAULT_HISTORY_SETTINGS };
+  const mode =
+    settings.mode === 'local' || settings.mode === 'onchain' || settings.mode === 'both'
+      ? settings.mode
+      : 'both';
+  const rpcEndpoint =
+    typeof settings.rpcEndpoint === 'string' && /^https?:\/\//i.test(settings.rpcEndpoint.trim())
+      ? settings.rpcEndpoint.trim()
+      : null;
+  return {
+    rpcEndpoint,
+    cacheEnabled: settings.cacheEnabled !== false,
+    mode,
+  };
+}
+
 export async function fetchHistory(
   chainId: string,
   address: string,
-  opts?: { page?: number; offset?: number; tokenAddresses?: string[] },
+  opts?: {
+    page?: number;
+    offset?: number;
+    tokenAddresses?: string[];
+    /** Admin History controls from /api/sync; defaults when absent. */
+    historySettings?: HistorySettings | null;
+    /** Explicit refresh (pull-to-refresh): bypass a fresh cache. */
+    forceRefresh?: boolean;
+    /** Injected clock for tests. */
+    now?: number;
+  },
 ): Promise<HistoryResult> {
   const chain = getChain(chainId);
   const startedAt = Date.now();
-  // Local ledger for this wallet+chain (Phase B merge): a failed read
-  // never blocks on-chain history — it just means no local rows.
+  const now = opts?.now ?? startedAt;
+  const settings = resolveHistorySettings(opts?.historySettings);
+  // Plain-language note shown when an on-chain source could not be
+  // reached, so the screen never shows a bare empty list with no
+  // explanation. The local ledger below still shows the wallet's own
+  // recent activity in that case.
+  const partialNote = `Some past activity on ${getChainDisplayName(chain)} could not be loaded right now, so only your recent activity in this app is shown. Pull to refresh to try again.`;
+  // Local ledger for this chain (Phase B merge): every wallet held in
+  // this app, not just the active address — a Circle-wallet send was
+  // recorded under the Circle address and was invisible until now.
+  // A failed read never blocks on-chain history — it just means no
+  // local rows. Mode 'onchain' skips the ledger entirely.
   let local: LocalTxRecord[] = [];
-  try {
-    local = await listLocalTxs(address, chain.id);
-  } catch {
-    local = [];
+  if (settings.mode !== 'onchain') {
+    try {
+      local = await listLocalTxsForChain(chain.id);
+    } catch {
+      try {
+        local = await listLocalTxs(address, chain.id);
+      } catch {
+        local = [];
+      }
+    }
   }
+  // Mode 'local': the on-chain sources are never called — the screen
+  // shows the ledger only, and no fetch can fail or blank it.
+  if (settings.mode === 'local') {
+    return {
+      chain,
+      address,
+      txs: mergeHistoryTxs(local, []),
+      status: 'ok',
+      error: null,
+      notice: null,
+      updatedAt: startedAt,
+    };
+  }
+  // Cache (admin toggle): a fresh on-device copy answers without a
+  // network call; a stale copy is kept as the fallback below when a
+  // fresh fetch fails. Pull-to-refresh bypasses a fresh copy.
+  let cached: CachedOnChainHistory | null = null;
+  let cachedFresh = false;
+  if (settings.cacheEnabled && !opts?.forceRefresh) {
+    cached = await readCachedOnChainHistory(chain.id, address);
+    cachedFresh = cached !== null && now - cached.savedAt < HISTORY_CACHE_TTL_MS;
+  }
+  if (cachedFresh && cached) {
+    return {
+      chain,
+      address,
+      txs: mergeHistoryTxs(local, cached.txs),
+      status: 'ok',
+      error: null,
+      notice: null,
+      updatedAt: startedAt,
+    };
+  }
+  const saveCache = async (txs: TxRecord[]): Promise<void> => {
+    if (settings.cacheEnabled) await saveCachedOnChainHistory(chain.id, address, txs, now);
+  };
   if (chain.kind === 'solana') {
     // Solana history comes from the RPC itself (getSignaturesForAddress +
     // getParsedTransaction) — no explorer API key needed. An EVM address
@@ -675,6 +855,7 @@ export async function fetchHistory(
             hash: st.signature,
             kind: sent ? 'sent' : 'received',
             token: chain.nativeSymbol,
+            tokenAddress: null,
             amount: Math.abs(st.solChange),
             amountRaw: String(Math.round(Math.abs(st.solChange) * 1e9)),
             usd: null,
@@ -697,6 +878,7 @@ export async function fetchHistory(
             hash: st.signature,
             kind: tc.change < 0 ? 'sent' : 'received',
             token: symbol,
+            tokenAddress: tc.mint,
             amount: Math.abs(tc.change),
             amountRaw: String(Math.round(Math.abs(tc.change) * 10 ** tc.decimals)),
             usd: null,
@@ -709,8 +891,21 @@ export async function fetchHistory(
         }
       }
       txs.sort((a, b) => b.at - a.at);
-      return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
-    } catch (e) {
+      await saveCache(txs);
+      return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, notice: null, updatedAt: Date.now() };
+    } catch {
+      // A stale on-device copy still beats a blank screen.
+      if (cached) {
+        return {
+          chain,
+          address,
+          txs: mergeHistoryTxs(local, cached.txs),
+          status: 'ok',
+          error: null,
+          notice: partialNote,
+          updatedAt: startedAt,
+        };
+      }
       return {
         chain,
         address,
@@ -720,6 +915,7 @@ export async function fetchHistory(
           local.length > 0
             ? null
             : 'Could not load Solana history. Check your connection and try again.',
+        notice: local.length > 0 ? partialNote : null,
         updatedAt: startedAt,
       };
     }
@@ -730,13 +926,23 @@ export async function fetchHistory(
   // Transfer-log scan. No step asks the user for anything, and no
   // key is ever required: with no key at all the Blockscout and
   // log-scan paths still return real transactions.
+  // NOTE (verified 2026-11-29): Arc's explorer answers some networks
+  // with a challenge page instead of JSON, so Blockscout fails there
+  // and the RPC log scan below becomes the only on-chain source — but
+  // that scan only sees token transfers for known contracts, never
+  // native-asset moves, so an empty scan is NOT proof of no history.
+  // That is why a failed Blockscout always carries `notice`, even
+  // when the scan itself succeeds.
   const bsBase = blockscoutBaseFor(chain);
+  let blockscoutFailed = false;
   if (bsBase) {
     try {
-      const txs = await fetchBlockscoutHistory(chain, address, bsBase);
-      return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
+      const { txs, partial } = await fetchBlockscoutHistory(chain, address, bsBase);
+      await saveCache(txs);
+      return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, notice: partial ? partialNote : null, updatedAt: Date.now() };
     } catch {
       // Fall through to the next source; the user sees one plain message.
+      blockscoutFailed = true;
     }
   }
   const apiKey = await getExplorerApiKeyAsync();
@@ -769,7 +975,8 @@ export async function fetchHistory(
         const txs = (json.result as ExplorerTx[])
           .map((r) => mapExplorerTx(r, chain, address))
           .sort((a, b) => b.at - a.at);
-        return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
+        await saveCache(txs);
+        return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, notice: null, updatedAt: Date.now() };
       } catch {
         // Fall through to the next source; the user sees one plain message.
       }
@@ -777,16 +984,38 @@ export async function fetchHistory(
   }
   // Keyless fallback: Transfer logs from the public RPC. Token
   // transfers only, for the chain's known stablecoins (or the
-  // caller's tokenAddresses) — never invented, never key-gated.
+  // caller's tokenAddresses — the wallet's own tokens, so a transfer
+  // of an imported token is visible too) — never invented, never
+  // key-gated. The admin-set History endpoint, when one is configured,
+  // replaces the chain's default public RPC for this scan (and only
+  // for this scan — the explorer sources above are untouched).
+  // When Blockscout already failed, this scan is only a partial view
+  // (native-asset moves leave no log), so the note stays.
   try {
-    const txs = await fetchRpcLogHistory(chain, address, { tokenAddresses: opts?.tokenAddresses });
-    return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, updatedAt: Date.now() };
+    const txs = await fetchRpcLogHistory(chain, address, {
+      tokenAddresses: opts?.tokenAddresses,
+      rpcUrl: settings.rpcEndpoint ?? undefined,
+    });
+    await saveCache(txs);
+    return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, notice: blockscoutFailed ? partialNote : null, updatedAt: Date.now() };
   } catch {
     // Every source failed; the plain error below is what the user sees.
   }
-  // Every on-chain source failed: the local ledger still shows the
-  // wallet's own transactions (including pendings) instead of an
-  // empty list. With no local rows either, report the error.
+  // Every on-chain source failed: a stale on-device copy still beats
+  // a blank screen, and the local ledger still shows the wallet's own
+  // transactions (including pendings) instead of an empty list. With
+  // no local rows and no cached copy either, report the error.
+  if (cached) {
+    return {
+      chain,
+      address,
+      txs: mergeHistoryTxs(local, cached.txs),
+      status: 'ok',
+      error: null,
+      notice: partialNote,
+      updatedAt: startedAt,
+    };
+  }
   if (local.length > 0) {
     return {
       chain,
@@ -794,6 +1023,7 @@ export async function fetchHistory(
       txs: mergeHistoryTxs(local, []),
       status: 'ok',
       error: null,
+      notice: partialNote,
       updatedAt: startedAt,
     };
   }
@@ -803,6 +1033,7 @@ export async function fetchHistory(
     txs: [],
     status: 'error',
     error: `Could not load transaction history on ${getChainDisplayName(chain)} right now. Pull to refresh to try again.`,
+    notice: null,
     updatedAt: startedAt,
   };
 }

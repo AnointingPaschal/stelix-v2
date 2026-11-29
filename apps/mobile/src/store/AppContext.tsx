@@ -24,15 +24,17 @@ import {
   mergeWithPersistedState,
   resolveEffectiveFees,
   MAINTENANCE_OFF,
+  DEFAULT_HISTORY_SETTINGS,
   type AdminAnnouncement,
   type AdminAppConfig,
   type AdminSyncData,
   type AdminTokenEntry,
   type EffectiveFees,
+  type HistorySettings,
   type MaintenanceState,
   type NetworkMode,
 } from '../lib/adminSync';
-import { fetchBalances, loadImportedTokens, migrateImportedTokensForWallet, type TokenBalance } from '../lib/balances';
+import { balanceCacheKey, fetchBalances, instantTokensForChain, loadBalanceCache, loadImportedTokens, migrateImportedTokensForWallet, rowsBelongToChain, saveBalanceCache, type TokenBalance } from '../lib/balances';
 import { fetchHistory, filterHistory, type TxRecord } from '../lib/history';
 import { listLocalTxs } from '../lib/localHistory';
 import {
@@ -170,6 +172,10 @@ interface AppState {
   /** True once at least one admin sync has succeeded; the import screen
    *  only shows "not in the registry" once this is true. */
   adminTokensSynced: boolean;
+  /** Wallet address whose top holdings the Discover tab shows, or
+   *  null when the admin has not set one. Never shown as an address
+   *  in the UI — the tab shows the holdings, not whose wallet it is. */
+  smcDaoWallet: string | null;
   /** Maintenance mode from the admin. */
   maintenance: MaintenanceState;
   /** True while maintenance is on (either scope): signing is blocked. */
@@ -209,6 +215,13 @@ interface AppState {
   error: string | null;
   balancesError: string | null;
   historyError: string | null;
+  /** Plain-language note when past activity could only be partly
+   *  loaded — the History screen shows this instead of a bare empty
+   *  list. Null when history loaded fully. */
+  historyNotice: string | null;
+  /** Admin History controls from /api/sync (mode, RPC endpoint,
+   *  on-device cache). Defaults until the first sync serves them. */
+  historySettings: HistorySettings;
   /** Vault deployment note for the active chain, or null when deployed. */
   vaultNote: string | null;
   /** Dust/spam transfers hidden by default; toggle reveals them. */
@@ -249,6 +262,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [appConfig, setAppConfig] = useState<AdminAppConfig | null>(null);
   const [adminTokens, setAdminTokens] = useState<AdminTokenEntry[]>([]);
   const [adminTokensSynced, setAdminTokensSynced] = useState(false);
+  const [historySettings, setHistorySettings] = useState<HistorySettings>(DEFAULT_HISTORY_SETTINGS);
+  const [smcDaoWallet, setSmcDaoWallet] = useState<string | null>(null);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(MAINTENANCE_OFF);
   const [adminLastSyncAt, setAdminLastSyncAt] = useState<number | null>(null);
   const [adminSyncVersion, setAdminSyncVersion] = useState<number | null>(null);
@@ -260,6 +275,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     chainRef.current = chain;
   }, [chain]);
+  /** Same ref pattern as chainRef: the staleness guards in
+   *  refreshBalances / refreshLocks / refreshHistory compare the
+   *  chain + wallet a refresh started for against the live ones. */
+  const addressRef = useRef(address);
+  useEffect(() => {
+    addressRef.current = address;
+  }, [address]);
   const adminSyncVersionRef = useRef<number | null>(null);
   const networkModeRef = useRef<NetworkMode>(null);
   const pendingModeRef = useRef<NetworkMode>(null);
@@ -322,6 +344,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAdminTokens(data.tokens);
     setAdminTokensSynced(true);
     setMaintenance(data.maintenance);
+    // Admin History controls (mode / RPC endpoint / cache). Missing
+    // fields already fell back to defaults in the sync parser, so an
+    // older payload can never blank the screen.
+    setHistorySettings(data.history ?? DEFAULT_HISTORY_SETTINGS);
+    // Wallet address for the Discover top-holdings tab (null = not
+    // set; the tab shows its empty state, never an error).
+    setSmcDaoWallet(data.smcDaoWallet);
     void maybeShowUpdate(data.appUpdate);
     // Network mode (admin-controlled testnet/mainnet switch). A flip
     // while a transaction is in progress is DEFERRED — the mode and
@@ -507,6 +536,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [balancesError, setBalancesError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null);
   const [vaultNote, setVaultNote] = useState<string | null>(VAULT_NOT_DEPLOYED_MESSAGE);
   const [showDust, setShowDust] = useState(false);
   const [settings, setSettings] = useState<AppSettings>({
@@ -556,6 +586,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         hidden: t.hidden,
       }));
       const res = await fetchBalances(chain.id, chainAddress, imported, registry);
+      // Stale-refresh guard: a slow fetch for the previous chain (or
+      // wallet) resolving AFTER the user switched must never overwrite
+      // the new chain's assets — without this, the old chain's rows
+      // replaced the new chain's on screen and the cache-write effect
+      // then filed them under the new chain's key, so the next switch
+      // showed the wrong chain's assets "instantly" and the user
+      // waited for the live refresh to fix it.
+      if (chainRef.current.id !== chain.id || addressRef.current !== address) return;
       // Balances come back with locked: 0 (the RPC layer does not know
       // about locks) — keep the locked figures refreshLocks filled in,
       // or a balance refresh would silently zero the Locked split.
@@ -598,6 +636,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Pass the merged chain's vault address: a vault registered in
       // Contract Studio takes effect here on the next admin sync.
       const res = await getUserLocksOnChain(chain.id, address, chain.vaultContract);
+      // Same stale-refresh guard as refreshBalances (see above): a
+      // slow lock read for the previous chain must not clear or
+      // rewrite the new chain's locks.
+      if (chainRef.current.id !== chain.id || addressRef.current !== address) return;
       setVaultNote(res.deployed ? null : res.note);
       if (!res.deployed) {
         setLocks([]);
@@ -632,26 +674,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         prev.map((t) => ({ ...t, locked: locked[`${t.chainId}:${t.symbol}`] ?? 0 })),
       );
     } catch {
+      if (chainRef.current.id !== chain.id || addressRef.current !== address) return;
       setVaultNote('Could not load your locks right now. Try again.');
       setLocks([]);
     }
   }, [address, chain.id, chain.vaultContract, tokens]);
 
-  const refreshHistory = useCallback(async () => {
+  const refreshHistory = useCallback(async (forceRefresh = false) => {
     if (!chainAddress) return;
     try {
-      const res = await fetchHistory(chain.id, chainAddress);
+      // The log-scan fallback only sees transfers for contracts it is
+      // told about: pass the wallet's own token contracts for this
+      // chain (registry + imported), so a transfer of one of those
+      // tokens is visible even when the main source is unreachable.
+      const tokenAddresses = tokens
+        .filter((t) => t.chainId === chain.id && t.address)
+        .map((t) => t.address);
+      const res = await fetchHistory(chain.id, chainAddress, {
+        tokenAddresses,
+        historySettings,
+        forceRefresh,
+      });
+      // Same stale-refresh guard as refreshBalances (see above).
+      if (chainRef.current.id !== chain.id || addressRef.current !== address) return;
       setAllHistory(res.txs);
       setHistoryError(res.error);
+      setHistoryNotice(res.notice);
     } catch (e) {
       setHistoryError(e instanceof Error ? e.message : String(e));
     }
-  }, [chainAddress, chain.id]);
+  }, [chainAddress, chain.id, address, tokens, historySettings]);
 
   const refreshAll = useCallback(async () => {
     // Pull-to-refresh refreshes balances/locks/history AND the admin
-    // sync, so an admin edit shows immediately on demand.
-    await Promise.all([refreshBalances(), refreshLocks(), refreshHistory(), refreshAdmin()]);
+    // sync, so an admin edit shows immediately on demand. History is
+    // force-refreshed: an explicit refresh bypasses a fresh on-device
+    // cache copy.
+    await Promise.all([refreshBalances(), refreshLocks(), refreshHistory(true), refreshAdmin()]);
   }, [refreshBalances, refreshLocks, refreshHistory, refreshAdmin]);
 
   // On launch: load every saved wallet (migrating the old single-wallet
@@ -746,8 +805,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (unlocked && address) {
       // Show this wallet + chain's last-known assets instantly, then
       // refresh live in the background — no blank list, no waiting.
-      const cached = balancesCacheRef.current.get(`${address}:${chain.id}`);
-      if (cached) setTokens(cached);
+      // (The picker path in setChain below already applied these rows
+      // synchronously; this is the backstop for unlock / wallet switch
+      // / admin-driven chain changes, which do not go through setChain.)
+      // With no cached rows the list is cleared instead of leaving
+      // the previous chain's assets on screen under the new chain
+      // until the refresh resolves — a wrong-chain balance is worse
+      // than a brief empty list.
+      const cached = balancesCacheRef.current.get(balanceCacheKey(address, chain.id));
+      const instant = instantTokensForChain(cached, chain.id);
+      if (instant) setTokens(instant);
+      else setTokens([]);
       void refreshAll();
     } else {
       setTokens([]);
@@ -759,16 +827,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Keep the per-chain cache current whenever the asset list changes
   // (a fresh balance fetch, or locks filling in the locked split).
+  // Guarded by rowsBelongToChain: on a chain switch this effect
+  // re-runs while the token state still holds the PREVIOUS chain's
+  // rows — caching those under the new chain's key poisoned the new
+  // chain's cache with the old chain's assets, so the next switch
+  // showed the wrong chain's rows "instantly". Only rows that
+  // actually belong to the current chain are cached, under their own
+  // chain id.
+  // The same list is persisted to storage, so the instant cache
+  // survives a restart: a chain visited before shows instantly on
+  // the first switch of a fresh launch, not only after a visit this
+  // session. A live refresh that drops a token (a balance that fell
+  // to 0) overwrites the persisted list with the pruned one, so the
+  // burned token cannot come back from the cache on a later switch.
   useEffect(() => {
-    if (address && tokens.length > 0) balancesCacheRef.current.set(`${address}:${chain.id}`, tokens);
+    if (address && rowsBelongToChain(tokens, chain.id)) {
+      balancesCacheRef.current.set(balanceCacheKey(address, tokens[0].chainId), tokens);
+      void saveBalanceCache(address, tokens[0].chainId, tokens);
+    }
   }, [address, chain.id, tokens]);
+
+  // Hydrate the instant cache from storage when the wallet or the
+  // chain list changes: each chain's last-known rows are loaded into
+  // the in-memory cache (never overwriting a fresher in-memory entry)
+  // so setChain's synchronous path can serve them on the next tap.
+  // Rows are validated on load — a corrupt or wrong-chain entry is
+  // ignored and that chain loads live instead.
+  useEffect(() => {
+    if (!address) return;
+    let cancelled = false;
+    void (async () => {
+      for (const c of availableChains) {
+        if (cancelled) return;
+        const key = balanceCacheKey(address, c.id);
+        if (balancesCacheRef.current.has(key)) continue;
+        const cached = await loadBalanceCache(address, c.id);
+        if (!cancelled && cached) balancesCacheRef.current.set(key, cached);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [address, availableChains]);
 
   // Second layer behind the picker: a coming-soon or disabled chain
   // can never become the active chain, even from a stale tap or a
   // programmatic call. The picker itself only offers usable chains
   // (see lib/networkPicker.ts selectableChain).
+  // The cached rows for the target chain are applied SYNCHRONOUSLY
+  // here, in the same tap handler as the chain change — so the first
+  // paint after the switch already shows that chain's last-known
+  // assets instead of the previous chain's rows (or an empty list,
+  // when that chain has no cached rows yet) while the live refresh
+  // runs in the background. Applying them in the chain-change effect
+  // instead meant one paint of the old chain's assets, and — worse —
+  // the cache-write effect could overwrite the target chain's cache
+  // with those stale rows before the effect ran (see the
+  // rowsBelongToChain guard there).
   const setChain = useCallback((c: ChainConfig) => {
     if (!isChainUsable(c)) return;
+    const cached = balancesCacheRef.current.get(balanceCacheKey(addressRef.current, c.id));
+    const instant = instantTokensForChain(cached, c.id);
+    if (instant) setTokens(instant);
+    else setTokens([]);
     setChainState(c);
   }, []);
   const addLock = useCallback((l: BullLock) => setLocks((prev) => [l, ...prev]), []);
@@ -824,6 +945,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setError(null);
     setBalancesError(null);
     setHistoryError(null);
+    setHistoryNotice(null);
+    setHistorySettings(DEFAULT_HISTORY_SETTINGS);
   }, []);
 
   const refreshWallets = useCallback(async () => {
@@ -871,12 +994,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       solanaAddress, chainAddress, chain,
       availableChains, refreshChains, refreshAdmin,
       adminFees, announcements: visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
+      smcDaoWallet,
       maintenance, signingBlocked, maintenanceBlocksApp: maintenanceBlocksAppValue,
       adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
       networkMode, transactionActive, setTransactionActive,
       tokens, locks, history, allHistory, notifications, settings,
       discipline,
-      loading, hydrated, error, balancesError, historyError, vaultNote, showDust,
+      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, vaultNote, showDust,
       setOnboarded, setUnlocked, setAddress, setChain,
       addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
       setShowDust, refreshBalances, refreshLocks, refreshAll, resetState,
@@ -884,10 +1008,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [onboarded, unlocked, address, wallets, activeWalletId, switchWallet, removeWallet, refreshWallets,
      solanaAddress, chainAddress, chain, availableChains, refreshChains, refreshAdmin,
      adminFees, visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
+     smcDaoWallet,
      maintenance, signingBlocked, maintenanceBlocksAppValue, adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,
-     discipline, loading, hydrated, error, balancesError, historyError, vaultNote, showDust,
+     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, vaultNote, showDust,
      setChain, addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
      refreshBalances, refreshLocks, refreshAll, resetState],
   );

@@ -38,6 +38,8 @@
 import { ethers } from 'ethers';
 import { getChain, getChainDisplayName, isChainUsable, type ChainConfig } from './chains';
 import { getProvider } from './balances';
+import { recordBroadcastTx } from './localHistory';
+import { waitForReceipt } from './signing';
 
 /** Circle challenge signing is gated OFF: the Circle API key is still
  *  unverified (403 on config/entity, 2026-11-27). The self-custody
@@ -251,7 +253,22 @@ export async function approveUsdcIfNeeded(
   const allowance = (await token.allowance(from, CCTP_V2_ADDRESSES.tokenMessenger)) as bigint;
   if (allowance >= amountRaw) return null;
   const tx = (await token.approve(CCTP_V2_ADDRESSES.tokenMessenger, amountRaw)) as ethers.TransactionResponse;
-  await tx.wait();
+  // The approve was broadcast — record it before waiting, so the
+  // bridge's first step is in History even if the app closes mid-flow.
+  await recordBroadcastTx({
+    hash: tx.hash,
+    chain: chainId,
+    wallet: from,
+    type: 'approve',
+    tokenSymbol: 'USDC',
+    tokenAddress: cctp.usdcAddress,
+    amount: ethers.formatUnits(amountRaw, USDC_DECIMALS),
+    amountRaw: amountRaw.toString(),
+    from,
+    to: CCTP_V2_ADDRESSES.tokenMessenger,
+    timestamp: Date.now(),
+  });
+  await waitForReceipt(tx, 'The approval did not go through — nothing was bridged. Try again.');
   return tx.hash;
 }
 
@@ -264,9 +281,25 @@ export async function transferUsdc(
 ): Promise<string> {
   if (!ethers.isAddress(to)) throw new CctpError('Not a valid recipient address.');
   if (amountRaw <= 0n) throw new CctpError('Transfer amount must be greater than 0.');
+  const from = await signer.getAddress();
   const token = usdcContract(chainId, signer);
   const tx = (await token.transfer(to, amountRaw)) as ethers.TransactionResponse;
-  const receipt = await tx.wait();
+  // The transfer was broadcast — record it before waiting, so the
+  // bridge fee leg is in History (it was previously invisible).
+  await recordBroadcastTx({
+    hash: tx.hash,
+    chain: chainId,
+    wallet: from,
+    type: 'send',
+    tokenSymbol: 'USDC',
+    tokenAddress: getCctpChain(chainId)?.usdcAddress ?? null,
+    amount: ethers.formatUnits(amountRaw, USDC_DECIMALS),
+    amountRaw: amountRaw.toString(),
+    from,
+    to,
+    timestamp: Date.now(),
+  });
+  const receipt = await waitForReceipt(tx, 'That did not go through — nothing changed. Try again.');
   return receipt?.hash ?? tx.hash;
 }
 
@@ -301,7 +334,7 @@ export async function burnUsdc(
     args.maxFee,
     args.minFinalityThreshold,
   )) as ethers.TransactionResponse;
-  const receipt = await tx.wait();
+  const receipt = await waitForReceipt(tx, 'The bridge step did not go through — nothing was bridged. Try again.');
   return { hash: receipt?.hash ?? tx.hash, blockNumber: receipt?.blockNumber ?? null };
 }
 
@@ -327,7 +360,7 @@ export async function mintUsdc(
     signer,
   );
   const tx = (await transmitter.receiveMessage(message, attestation)) as ethers.TransactionResponse;
-  const receipt = await tx.wait();
+  const receipt = await waitForReceipt(tx, 'The bridge step did not go through — nothing was collected. Try again.');
   return { hash: receipt?.hash ?? tx.hash, blockNumber: receipt?.blockNumber ?? null };
 }
 

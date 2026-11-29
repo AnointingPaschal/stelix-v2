@@ -14,6 +14,7 @@ import { tokenDetailRoute } from '../../lib/tokenResolve';
 import { Btn, BottomSheet, Card, EmptyState, SectionTitle, centeredContent } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
 import { LockCard } from '../../components/TokenRow';
+import { TokenLogo } from '../../components/TokenLogo';
 
 export default function VaultHub() {
   const { locks, tokens, refreshLocks, vaultNote } = useApp();
@@ -148,8 +149,11 @@ export default function VaultHub() {
                 router.push(tokenDetailRoute({ symbol: t.symbol, address: t.address, chainId: t.chainId }));
               }}
             >
-              <Text style={styles.pickerSym}>{t.symbol}</Text>
-              <Text style={styles.pickerBal}>{fmtNum(t.balance, 4)} {t.symbol}</Text>
+              <TokenLogo chainId={t.chainId} address={t.address} symbol={t.symbol} size={36} logoUrl={t.logoUrl} fallbackTone="light" />
+              <View style={styles.pickerMid}>
+                <Text style={styles.pickerSym}>{t.symbol}</Text>
+                <Text style={styles.pickerBal}>{fmtNum(t.balance, 4)} {t.symbol}</Text>
+              </View>
             </Pressable>
           ))
         )}
@@ -181,7 +185,8 @@ const styles = StyleSheet.create({
   miniValue: { color: '#fff', fontSize: 16, fontWeight: '800', marginTop: 2 },
   pickerBal: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   pickerEmpty: { color: COLORS.textMuted, fontSize: 13, lineHeight: 19, paddingVertical: 8 },
-  pickerRow: { alignItems: 'center', borderBottomColor: COLORS.border, borderBottomWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12 },
+  pickerMid: { flex: 1, minWidth: 0 },
+  pickerRow: { alignItems: 'center', borderBottomColor: COLORS.border, borderBottomWidth: 1, flexDirection: 'row', gap: 12, paddingVertical: 12 },
   pickerSym: { color: COLORS.text, fontSize: 15, fontWeight: '800' },
   refreshBtn: { backgroundColor: '#fff', marginTop: 12 },
   root: { backgroundColor: COLORS.bg, flex: 1 },

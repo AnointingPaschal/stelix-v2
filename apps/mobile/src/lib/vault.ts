@@ -22,6 +22,7 @@ import { getChain, requireVaultAddress, VAULT_NOT_DEPLOYED_MESSAGE } from './cha
 import { getProvider } from './balances';
 import { fmtPrice } from './format';
 import { recordBroadcastTx } from './localHistory';
+import { waitForReceipt } from './signing';
 
 /** Minimal StelixVault ABI — only the functions the app calls.
  *  Matches contracts/src/StelixVault.sol exactly (createLock with a
@@ -315,7 +316,9 @@ export async function createLockOnChain(
     to: vaultAddress,
     timestamp: Date.now(),
   });
-  await approveTx.wait();
+  // A reverted approval must stop the lock here — without it the
+  // vault call would revert too, after the user already signed.
+  await waitForReceipt(approveTx, 'The approval did not go through — nothing was locked. Try again.');
   const vault = new ethers.Contract(vaultAddress, STELIX_VAULT_ABI, signer);
   const tx = await vault.createLock(tuple);
   // The lock was broadcast — record it before waiting for mining.
@@ -332,7 +335,9 @@ export async function createLockOnChain(
     to: vaultAddress,
     timestamp: Date.now(),
   });
-  const receipt = await tx.wait();
+  // A mined-but-reverted lock is a failure: no lock was created,
+  // even though there is a hash. Never report it as a completed lock.
+  const receipt = await waitForReceipt(tx, 'The lock did not go through — nothing was locked. Try again.');
   let lockId: number | null = null;
   try {
     const iface = new ethers.Interface(STELIX_VAULT_ABI);
@@ -396,7 +401,7 @@ async function sendVaultTx(
       timestamp: Date.now(),
     });
   }
-  const receipt = await tx.wait();
+  const receipt = await waitForReceipt(tx, 'That did not go through — nothing changed. Try again.');
   return receipt?.hash ?? tx.hash;
 }
 
@@ -445,7 +450,8 @@ export async function executeTriggerOnChain(
   const vaultAddress = resolveVaultAddress(chainId, vaultAddressOverride); // throws not-deployed
   const vault = new ethers.Contract(vaultAddress, STELIX_VAULT_ABI, keeperSigner);
   const tx = await (vault.executeTrigger as (id: number) => Promise<ethers.TransactionResponse>)(lockId);
-  const receipt = await tx.wait();
+  // A reverted trigger is a failure too — previously unchecked here.
+  const receipt = await waitForReceipt(tx, 'That did not go through — nothing changed. Try again.');
   return receipt?.hash ?? tx.hash;
 }
 

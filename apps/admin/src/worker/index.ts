@@ -76,6 +76,7 @@
 import { runStaticAudit, sha256Hex, type AuditFinding } from '../lib/auditCheck'
 import { API_KEY_CIRCLE_NAME, decryptApiKeyValue, deriveApiKeyEncryptionKey, encryptApiKeyValue, maskApiKeyHint, validateApiKeyName } from '../lib/apiKeys'
 import { validateFeePayload, type FeeConfig } from '../lib/fees'
+import { HISTORY_SETTING_KEYS, parseHistorySettings, validateHistorySettingsInput, type HistorySettings } from '../lib/historySettings'
 import { requiredTokensForSale, smallestToWhole, tokensCoverHardCap } from '../lib/launchTerms'
 import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from '../lib/tokenEdit'
 import { decodePoolAddress, decodeSlot0, decodeUint128, getPoolCalldata, poolPrices, STX_USDC_FEE_TIER, UNISWAP_V3_FACTORY_ARC_MAINNET } from '../lib/pool'
@@ -887,6 +888,25 @@ async function setSetting(env: Env, key: string, value: string): Promise<void> {
   ).bind(key, value).run()
 }
 
+async function deleteSetting(env: Env, key: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM admin_settings WHERE key = ?').bind(key).run()
+}
+
+/** History + Discover source settings (admin_settings keys, see
+ *  src/lib/historySettings.ts). Served to the wallet in /api/sync as
+ *  smcDaoWallet / historyRpcEndpoint / historyCacheEnabled /
+ *  historyMode — the field names are contractual, never rename them.
+ *  Defaults apply when nothing is saved yet. Never serves push tokens
+ *  or secrets. */
+async function getHistorySettings(env: Env): Promise<HistorySettings> {
+  return parseHistorySettings({
+    smcDaoWallet: await getSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet),
+    historyRpcEndpoint: await getSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint),
+    historyCacheEnabled: await getSetting(env, HISTORY_SETTING_KEYS.historyCacheEnabled),
+    historyMode: await getSetting(env, HISTORY_SETTING_KEYS.historyMode),
+  })
+}
+
 async function mainnetGate(env: Env, chainId: string): Promise<{ pass: boolean; reasons: string[] }> {
   const reasons: string[] = []
   const latestRun = await env.DB.prepare(
@@ -1116,6 +1136,7 @@ export default {
       const maintenance = await getMaintenanceState(env)
       const networkMode = await getNetworkMode(env)
       const appUpdate = await getLatestAppRelease(env)
+      const historySettings = await getHistorySettings(env)
       return json({
         version,
         chains,
@@ -1129,6 +1150,10 @@ export default {
         maintenance,
         networkMode,
         appUpdate,
+        smcDaoWallet: historySettings.smcDaoWallet,
+        historyRpcEndpoint: historySettings.historyRpcEndpoint,
+        historyCacheEnabled: historySettings.historyCacheEnabled,
+        historyMode: historySettings.historyMode,
       })
     }
 
@@ -2419,6 +2444,43 @@ export default {
       await bumpSync(env)
       await audit(env, authed, 'network_mode.set', mode === null ? 'Network mode cleared — wallet shows all networks' : `Network mode set to ${mode} — wallet follows on next sync`)
       return json({ ok: true, networkMode: await getNetworkMode(env) })
+    }
+
+    // ---- History + Discover source settings ----
+    // GET/POST /api/admin/history-settings (admin session required).
+    // The four fields live in admin_settings (migration 0016, no new
+    // migration) and are served to the wallet in /api/sync as
+    // smcDaoWallet / historyRpcEndpoint / historyCacheEnabled /
+    // historyMode. POST accepts a partial update — only the keys present
+    // are changed. Blank/null clears the SMC DAO wallet or the RPC
+    // endpoint (the row is deleted, so /api/sync serves null). Every
+    // save bumps the sync version, so the wallet picks it up within
+    // ~45s. The SMC DAO wallet is labelled only as the SMC DAO wallet.
+    if (path === '/api/admin/history-settings' && req.method === 'GET') {
+      return json({ ok: true, ...(await getHistorySettings(env)) })
+    }
+    if (path === '/api/admin/history-settings' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateHistorySettingsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      if ('smcDaoWallet' in settings) {
+        if (settings.smcDaoWallet === null) await deleteSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet)
+        else await setSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet, settings.smcDaoWallet)
+      }
+      if ('historyRpcEndpoint' in settings) {
+        if (settings.historyRpcEndpoint === null) await deleteSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint)
+        else await setSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint, settings.historyRpcEndpoint)
+      }
+      if ('historyCacheEnabled' in settings) {
+        await setSetting(env, HISTORY_SETTING_KEYS.historyCacheEnabled, settings.historyCacheEnabled ? '1' : '0')
+      }
+      if ('historyMode' in settings) {
+        await setSetting(env, HISTORY_SETTING_KEYS.historyMode, settings.historyMode)
+      }
+      await bumpSync(env)
+      const saved = await getHistorySettings(env)
+      await audit(env, authed, 'history_settings.set', `History settings saved — SMC DAO wallet ${saved.smcDaoWallet ? 'set' : 'cleared'}, RPC ${saved.historyRpcEndpoint ? 'set' : 'default'}, cache ${saved.historyCacheEnabled ? 'on' : 'off'}, mode ${saved.historyMode}`)
+      return json({ ok: true, ...saved })
     }
 
     // ---- App Config and Releases (HMAC-signed) ----

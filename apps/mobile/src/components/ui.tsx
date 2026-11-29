@@ -22,6 +22,7 @@ import { Check, ChevronLeft, X } from 'lucide-react-native';
 import { COLORS, FONT, RADIUS, SHADOW } from '../theme';
 import { buildNetworkOptions, selectableChain } from '../lib/networkPicker';
 import { useApp } from '../store/AppContext';
+import { TokenLogo } from './TokenLogo';
 
 /** Responsive breakpoints (Group B): phones 320–430px, tablets ≥768px,
  *  web/desktop ≥1024px. Screens centre their content in a max-width
@@ -319,6 +320,11 @@ export interface SheetOption {
   disabled?: boolean;
   /** Small badge shown at the right of the row (e.g. "Coming soon"). */
   badge?: string;
+  /** Logo shown at the left of the row instead of the dot (chain rows
+   *  pass the chain's native asset: chainId + native symbol, address
+   *  '' — the TokenLogo resolves the chain logo). Rows without a logo
+   *  keep the dot, unchanged. */
+  logo?: { chainId: string; symbol: string };
 }
 
 /** Generic single-select bottom sheet. */
@@ -351,7 +357,11 @@ export function OptionSheet({
             onClose();
           }}
         >
-          <View style={[styles.optionDot, o.disabled && styles.optionDotDisabled]} />
+          {o.logo ? (
+            <TokenLogo chainId={o.logo.chainId} address="" symbol={o.logo.symbol} size={28} fallbackTone="light" />
+          ) : (
+            <View style={[styles.optionDot, o.disabled && styles.optionDotDisabled]} />
+          )}
           <View style={styles.optionMid}>
             <Text style={[styles.optionLabel, o.selected && styles.optionLabelSelected, o.disabled && styles.optionLabelDisabled]}>{o.label}</Text>
             {o.sub ? (
@@ -394,7 +404,10 @@ export function NetworkSheet({ visible, onClose }: { visible: boolean; onClose: 
       visible={visible}
       onClose={onClose}
       title="Select Network"
-      options={buildNetworkOptions(chains, chain.id)}
+      options={buildNetworkOptions(chains, chain.id).map((o) => ({
+        ...o,
+        logo: { chainId: o.logoChainId, symbol: o.logoSymbol },
+      }))}
       onSelect={(id) => {
         const c = selectableChain(chains, id);
         if (c) setChain(c);

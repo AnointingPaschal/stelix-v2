@@ -139,13 +139,13 @@ describe('silent-text audit — removed infrastructure wording', () => {
     // and internal identifiers are out of scope here; these are
     // strings the user would have read on screen.
     const cases: [string, string][] = [
-      ['src/app/bridge.tsx', 'Circle TokenMessenger'],
-      ['src/app/bridge.tsx', 'Circle MessageTransmitter'],
-      ['src/app/bridge.tsx', 'Circle CCTP'],
-      ['src/app/bridge.tsx', 'Burn transaction'],
-      ['src/app/bridge.tsx', 'The burn is confirmed'],
-      ['src/app/bridge.tsx', 'Both legs'],
-      ['src/app/bridge.tsx', 'Sign & Burn USDC'],
+      ['src/app/(tabs)/bridge.tsx', 'Circle TokenMessenger'],
+      ['src/app/(tabs)/bridge.tsx', 'Circle MessageTransmitter'],
+      ['src/app/(tabs)/bridge.tsx', 'Circle CCTP'],
+      ['src/app/(tabs)/bridge.tsx', 'Burn transaction'],
+      ['src/app/(tabs)/bridge.tsx', 'The burn is confirmed'],
+      ['src/app/(tabs)/bridge.tsx', 'Both legs'],
+      ['src/app/(tabs)/bridge.tsx', 'Sign & Burn USDC'],
       ['src/app/circle.tsx', 'Smart contract accounts'],
       ['src/app/circle.tsx', 'Gas Station'],
       ['src/app/circle.tsx', 'live Arc RPC balance'],

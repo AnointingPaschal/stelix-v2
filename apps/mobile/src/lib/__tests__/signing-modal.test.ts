@@ -6,7 +6,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { isWrongPasswordError, shortAddr, validateSignPassword } from '../signing';
+import { classifySignError, isWrongPasswordError, shortAddr, validateSignPassword } from '../signing';
 
 const SRC = path.resolve(__dirname, '..', '..');
 const APP = path.join(SRC, 'app');
@@ -99,50 +99,70 @@ describe('every on-chain screen signs through the shared modal', () => {
 
 describe('SignTransactionModal guarantees', () => {
   const modal = () => read('components/SignTransactionModal.tsx');
+  const auth = () => read('components/AuthModal.tsx');
 
-  it('review phase shows NO auth UI — no password field, label, hint, biometric button or secure note before the action tap', () => {
+  it('review phase shows NO auth UI — no password field, label, hint, biometric button or secure note anywhere in the confirm modal', () => {
     const src = modal();
     expect(src).not.toContain('>Authenticate to sign<');
     expect(src).not.toContain('authLabel');
     expect(src).not.toContain('Your password decrypts the wallet on this device');
     expect(src).not.toContain('Sign with biometrics instead');
     expect(src).not.toContain('Closing this sheet cancels — nothing is sent.');
-    // The password field only exists behind the authVisible gate, which
-    // flips on only after the action button is tapped.
-    expect(src).toContain('{authVisible ? (');
-    expect(src).toContain('setAuthVisible(true)');
+    // The confirm modal holds NO password field at all now — auth lives
+    // in its own separate modal (AuthModal). No inline password state,
+    // no embedded hint, no red signing error in this file.
+    expect(src).not.toContain('<TextInput');
+    expect(src).not.toContain('placeholder="Session password"');
+    expect(src).not.toContain('authVisible');
+    expect(src).not.toContain('Signing failed');
+    expect(src).not.toContain('Enter your password once to enable fingerprint signing');
+    expect(src).not.toContain('authenticateBiometrics');
+    expect(src).not.toContain('readBiometricSessionPassword');
+    // Tapping the action button opens the separate auth modal instead.
+    expect(src).toContain('<AuthModal');
+    expect(src).toContain('setAuthOpen(true)');
   });
 
-  it('tapping the action button uses ONE biometric prompt: the SecureStore read IS the scanner — no separate authenticateAsync() call', () => {
-    const src = modal();
-    expect(src).toContain('handleActionPress');
-    // Capability check only (no prompt): hardware + enrolment.
-    expect(src).toContain('LocalAuthentication.hasHardwareAsync');
-    expect(src).toContain('LocalAuthentication.isEnrolledAsync');
-    // The single prompt: the biometric-gated SecureStore read.
-    expect(src).toContain('readBiometricSessionPassword');
-    expect(src).toContain('signWith(stored, true)');
-    // No explicit scanner call — it used to run back-to-back with the
-    // SecureStore prompt, giving the user two fingerprint prompts.
+  it('the separate auth modal shows the fingerprint prompt explicitly, before the stored-password read', () => {
+    const src = auth();
+    expect(src).toContain("await authenticateBiometrics('Authenticate to sign this transaction')");
+    expect(src).toContain('await readBiometricSessionPassword()');
+    expect(src).toContain('onAuthenticated(stored, true)');
+    // The auth modal goes through the one biometrics helper — it never
+    // touches the native module directly, so there is exactly one
+    // prompt path.
+    expect(src).not.toContain('expo-local-authentication');
     expect(src).not.toContain('LocalAuthentication.authenticateAsync');
-    expect(src).not.toContain('Authenticate to sign this transaction');
-    // The action button drives the flow; there is no separate biometric
-    // button any more.
-    expect(src).not.toContain('signWithBiometrics');
+    expect(src).not.toContain('LocalAuthentication.hasHardwareAsync');
+    expect(src).not.toContain('LocalAuthentication.isEnrolledAsync');
   });
 
   it('a missing stored password or a failed/cancelled scan (read returns null) falls through to the password field — never a dead-end error', () => {
-    const src = modal();
+    const src = auth();
     expect(src).not.toContain('Biometrics unavailable or cancelled');
-    expect(src).toContain('Enter your password once to enable fingerprint signing');
+    expect(src).toContain("Authentication didn't work. Try again.");
+    expect(src).toContain('setFormVisible(true)');
+    // Auth failures are plain and never red.
+    expect(src).not.toContain('COLORS.red');
+    expect(src).not.toContain('Signing failed');
   });
 
-  it('a typed-password sign saves the password behind biometrics for next time', () => {
+  it('a typed-password sign saves the password for next time', () => {
     expect(modal()).toContain('saveBiometricSessionPassword(passwordValue)');
   });
 
-  it('shows a wrong-password error inline and sends nothing', () => {
-    expect(modal()).toContain('Wrong password — nothing was sent. Try again.');
+  it('a failed sign reopens the auth modal with a plain classified error — the confirm modal never shows a signing error', () => {
+    const src = modal();
+    expect(src).toContain('classifySignError');
+    expect(src).toContain('setAuthError(classifySignError(e))');
+    expect(src).toContain('setAuthOpen(true)');
+    expect(src).not.toContain('Signing failed — nothing was sent.');
+  });
+
+  it('a wrong password classifies to a plain retry message, never the raw error', () => {
+    expect(classifySignError(new Error('Wrong password — wallet could not be unlocked.'))).toBe(
+      'Wrong password — nothing was sent. Try again.',
+    );
   });
 
   it('closing cancels with nothing sent and cannot dismiss mid-send', () => {
@@ -159,10 +179,12 @@ describe('SignTransactionModal guarantees', () => {
   it('never calls the secret-export path and never renders a seed phrase', () => {
     expect(modal()).not.toContain('exportSecret');
     expect(modal()).not.toContain('mnemonic');
+    expect(auth()).not.toContain('exportSecret');
+    expect(auth()).not.toContain('mnemonic');
   });
 
-  it('clears the password from state on close and on success', () => {
-    const occurrences = modal().split("setPassword('')").length - 1;
+  it('the auth modal clears the password from state on submit and on open', () => {
+    const occurrences = auth().split("setPassword('')").length - 1;
     expect(occurrences).toBeGreaterThanOrEqual(2);
   });
 
@@ -174,8 +196,15 @@ describe('SignTransactionModal guarantees', () => {
 
   it('a biometric sign does not re-save the already-stored password (no second biometric prompt)', () => {
     const src = modal();
-    expect(src).toContain('signWith(stored, true)');
+    expect(src).toContain('signWith(password, viaBiometrics)');
     expect(src).toContain('!viaBiometrics');
+  });
+
+  it('a History / balance-refresh failure after the send never masquerades as a failed signing', () => {
+    const src = modal();
+    expect(src).toContain('await onSigned(res)');
+    // onSigned is wrapped: its failure is swallowed, success is shown.
+    expect(src).toContain('The tx is sent; History / balances catch up on next refresh.');
   });
 });
 

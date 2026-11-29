@@ -21,6 +21,7 @@ import { ensurePushRegistration, getPushPermission, requestPushPermission, type 
 import { kvGet, kvSet } from '../lib/storage';
 import { Btn, EmptyState, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
+import { TokenLogo } from '../components/TokenLogo';
 
 const READ_DERIVED_KEY = 'stelix_read_derived_notifications_v1';
 
@@ -31,6 +32,11 @@ interface Row {
   at: number;
   read: boolean;
   derived: boolean;
+  /** Token the row is about (derived lock alerts only — stored
+   *  notifications carry no token identity, so they keep the bell). */
+  chainId?: string;
+  tokenAddress?: string;
+  tokenSymbol?: string;
 }
 
 export default function Notifications() {
@@ -112,6 +118,9 @@ export default function Notifications() {
       at: d.at,
       read: readDerived.includes(d.id),
       derived: true,
+      chainId: d.chainId,
+      tokenAddress: d.tokenAddress,
+      tokenSymbol: d.tokenSymbol,
     }));
     return [...stored, ...live].sort((a, b) => b.at - a.at);
   }, [notifications, derived, readDerived]);
@@ -159,9 +168,13 @@ export default function Notifications() {
       ) : (
         rows.map((n) => (
           <View key={n.id} style={[styles.row, !n.read && styles.unread]}>
-            <View style={styles.icon}>
-              <Bell size={16} color={n.read ? COLORS.textMuted : COLORS.mintDark} />
-            </View>
+            {n.chainId && n.tokenAddress !== undefined && n.tokenSymbol ? (
+              <TokenLogo chainId={n.chainId} address={n.tokenAddress} symbol={n.tokenSymbol} size={36} fallbackTone="light" />
+            ) : (
+              <View style={styles.icon}>
+                <Bell size={16} color={n.read ? COLORS.textMuted : COLORS.mintDark} />
+              </View>
+            )}
             <View style={styles.mid}>
               <Text style={styles.nTitle}>{n.title}</Text>
               <Text style={styles.nBody}>{n.body}</Text>

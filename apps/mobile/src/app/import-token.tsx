@@ -470,10 +470,10 @@ export default function ImportTokenScreen() {
                   setResults([]);
                   setPreview(null);
                 }}
+                accessibilityLabel={getChainDisplayName(c, usableChains)}
+                accessibilityState={{ selected }}
               >
-                <Text style={[styles.chainChipText, selected && styles.chainChipTextSelected]} numberOfLines={1}>
-                  {c.id === 'bnb' ? 'BNB' : getChainDisplayName(c, usableChains)}
-                </Text>
+                <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={26} fallbackTone="light" />
               </Pressable>
             );
           })}
@@ -662,7 +662,7 @@ export default function ImportTokenScreen() {
         ) : null}
 
         {msg ? <Text style={msgErr ? styles.err : styles.ok}>{msg}</Text> : null}
-        <Text style={styles.foot}>Toggling a token off hides it from My Assets and remembers it — it will not reappear on refresh. Tokens hidden on this device are listed above when you are not searching. Tokens hidden in the registry never appear here and cannot be activated.</Text>
+        <Text style={styles.foot}>Turning a token off hides it from My Assets and remembers it — it will not reappear on refresh. Hidden tokens are listed above when you are not searching.</Text>
       </ScrollView>
 
       <BottomSheet visible={detail !== null} onClose={() => setDetail(null)} title={detail?.symbol ?? 'Token'}>
@@ -722,16 +722,15 @@ const styles = StyleSheet.create({
   activateBtn: { marginTop: 12 },
   alwaysOn: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   chainChip: {
+    alignItems: 'center',
     borderColor: COLORS.border,
     borderRadius: 999,
     borderWidth: 1,
+    justifyContent: 'center',
     marginRight: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    padding: 6,
   },
   chainChipSelected: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
-  chainChipText: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
-  chainChipTextSelected: { color: '#fff' },
   chainRow: { flexGrow: 0, marginTop: 12 },
   detailPad: { height: 24 },
   detailTop: { alignItems: 'center', flexDirection: 'row', gap: 12 },

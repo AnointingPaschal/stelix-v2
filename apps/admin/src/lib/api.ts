@@ -3,7 +3,7 @@
 // message, and pages render a real empty state or an honest error instead of
 // invented figures.
 import type {
-  AuditEntry, AuditRun, Chain, ExternalAudit, FeeConfig, KeeperRun, LaunchContributionRow, LaunchRow, LockRow,
+  AuditEntry, AuditRun, Chain, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow,
 } from './types'
 
 async function live<T>(path: string, init?: RequestInit): Promise<T> {
@@ -392,6 +392,16 @@ export const api = {
   },
   async setNetworkMode(mode: 'testnet' | 'mainnet' | null): Promise<{ ok: boolean; networkMode: 'testnet' | 'mainnet' | null }> {
     return post('/api/admin/network-mode', { mode })
+  },
+  /** History + Discover source settings (Chain Manager card). Served to
+   *  the wallet in /api/sync as smcDaoWallet / historyRpcEndpoint /
+   *  historyCacheEnabled / historyMode. Save accepts a partial update;
+   *  null/blank clears the SMC DAO wallet or the RPC endpoint. */
+  async getHistorySettings(): Promise<HistorySettings> {
+    return live<HistorySettings>('/api/admin/history-settings')
+  },
+  async saveHistorySettings(data: Partial<HistorySettings>): Promise<HistorySettings> {
+    return post<HistorySettings>('/api/admin/history-settings', data)
   },
   async getMaintenance(): Promise<{ maintenance: { enabled: boolean; message: string; scope: 'all' | 'wallet'; updatedAt: string | null } }> {
     return live('/api/admin/maintenance')

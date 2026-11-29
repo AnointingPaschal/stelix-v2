@@ -170,14 +170,16 @@ describe('unlock keeps its flow, with inline errors and a real lockout', () => {
     expect(unlock()).not.toContain('Alert.alert(');
   });
 
-  it('really locks out after repeated failures (countdown shown)', () => {
+  it('really locks out after repeated failures (countdown on the button)', () => {
     expect(unlock()).toContain('LOCKOUT_AFTER_FAILS');
-    expect(unlock()).toContain('Locked — try again in');
+    expect(unlock()).toContain('Locked — ${lockoutSecs}s');
   });
 
-  it('factory reset is a two-step inline confirm, not an Alert dialog', () => {
-    expect(unlock()).toContain('Yes, Remove Wallet');
-    expect(unlock()).toContain('confirmReset');
+  it('has no red text anywhere on the screen', () => {
+    expect(unlock()).not.toContain('COLORS.red');
+    expect(unlock()).not.toContain('redSoft');
+    expect(unlock()).not.toContain('#EF4444');
+    expect(unlock()).not.toContain('Factory Reset');
   });
 });
 
@@ -190,14 +192,31 @@ describe('settings rows are all wired', () => {
     expect(settings()).toContain('Add Address');
   });
 
-  it('clear cache really clears the token-logo cache', () => {
+  it('the clear-saved-images row is gone entirely', () => {
+    expect(settings()).not.toContain('Clear Saved Images');
+    expect(settings()).not.toContain('Saved images cleared');
+    // A full wipe still clears the logo cache as part of removing everything.
     expect(settings()).toContain('clearLogoCache');
-    expect(settings()).toContain('Saved images cleared');
   });
 
-  it('about expands inline instead of an alert', () => {
+  it('about is a full inline overview, not an alert', () => {
     expect(settings()).toContain('aboutOpen');
-    expect(settings()).toContain('Stelix 2.0.0');
+    expect(settings()).toContain('What Stelix is');
+    expect(settings()).toContain('aboutVersion');
+  });
+
+  it('delete wallet is a real two-step sheet with password or biometric confirm', () => {
+    expect(settings()).toContain('deleteOpen');
+    expect(settings()).toContain('Delete wallet');
+    expect(settings()).toContain('confirmDeleteWithPassword');
+    expect(settings()).toContain('confirmDeleteWithBiometrics');
+    expect(settings()).toContain('clearWalletLocalData');
+  });
+
+  it('push toggle is wired to the push system', () => {
+    expect(settings()).toContain('onPushToggle');
+    expect(settings()).toContain('ensurePushRegistration');
+    expect(settings()).toContain('pushEnabled');
   });
 
   it('password-change success is shown inline', () => {

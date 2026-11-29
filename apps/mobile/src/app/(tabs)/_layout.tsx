@@ -1,9 +1,11 @@
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeftRight, Compass, History, Home, Settings as SettingsIcon } from 'lucide-react-native';
+import { ArrowDownUp, Compass, History, Home, Settings as SettingsIcon } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 
-/** v1 bottom tabs: Home / Swap / Discover / History / Settings.
+/** v1 bottom tabs: Home / Bridge / Discover / History / Settings.
+ *  Swap stays a route (reachable from Home quick actions and the
+ *  token-detail BUY/SELL bar) but is not a tab, as in v1 for Vault.
  *  Vault Hub stays a route (reachable from Discipline / lock links) but is
  *  not a tab, as in v1. Launchpad is admin-only (apps/admin Launchpad
  *  Manager) and has no tab, screen or link in the wallet. */
@@ -32,10 +34,10 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="swap"
+        name="bridge"
         options={{
-          title: 'Swap',
-          tabBarIcon: ({ color, size }) => <ArrowLeftRight size={size} color={color} />,
+          title: 'Bridge',
+          tabBarIcon: ({ color, size }) => <ArrowDownUp size={size} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -60,6 +62,7 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen name="vault" options={{ href: null }} />
+      <Tabs.Screen name="swap" options={{ href: null }} />
     </Tabs>
   );
 }

@@ -157,10 +157,67 @@ export interface AdminSyncData {
   maintenance: MaintenanceState;
   /** Admin's global testnet/mainnet switch (null = never set). */
   networkMode: NetworkMode;
+  /** History controls (admin History page, served via /api/sync).
+   *  Always present after parsing — missing fields fall back to the
+   *  defaults, so a payload from before the admin shipped them still
+   *  parses and the screen never blanks. */
+  history: HistorySettings;
   /** Latest published app release, or null until the first one is
    *  published — the wallet shows it as an update prompt when it is
    *  newer than the running version (see lib/appUpdate.ts). */
   appUpdate: AppUpdate | null;
+  /** Wallet address whose top holdings the Discover tab shows, or
+   *  null when the admin has not set one. Never shown as an address
+   *  in the UI — the tab shows the holdings, not whose wallet it is. */
+  smcDaoWallet: string | null;
+}
+
+/** Which History sources render. 'local' = the on-device ledger
+ *  only, 'onchain' = fetched rows only, 'both' = merged (default). */
+export type HistoryMode = 'local' | 'onchain' | 'both';
+
+/** Admin History controls, as served by /api/sync. */
+export interface HistorySettings {
+  /** RPC endpoint for the on-chain Transfer-log scans, or null to use
+   *  the chain's default public RPC. */
+  rpcEndpoint: string | null;
+  /** When on, fetched on-chain history is kept on-device and reused
+   *  until it goes stale instead of calling the endpoint every time. */
+  cacheEnabled: boolean;
+  mode: HistoryMode;
+}
+
+export const DEFAULT_HISTORY_SETTINGS: HistorySettings = {
+  rpcEndpoint: null,
+  cacheEnabled: true,
+  mode: 'both',
+};
+
+/**
+ * Parse the History controls from a /api/sync body. Reads the fixed
+ * top-level fields (historyRpcEndpoint / historyCacheEnabled /
+ * historyMode); a nested `history` record carrying the same names is
+ * accepted as a fallback. Every field is optional and validated — a
+ * missing, mistyped or non-http(s) value falls back to the default,
+ * never to a crash or a blank History screen.
+ */
+export function parseHistorySettings(body: unknown): HistorySettings {
+  if (!isRecord(body)) return { ...DEFAULT_HISTORY_SETTINGS };
+  const nested = isRecord(body.history) ? body.history : {};
+  const pick = (key: string): unknown => (body[key] !== undefined ? body[key] : nested[key]);
+  const endpointRaw = pick('historyRpcEndpoint');
+  const endpoint =
+    typeof endpointRaw === 'string' && /^https?:\/\//i.test(endpointRaw.trim())
+      ? endpointRaw.trim()
+      : null;
+  const modeRaw = pick('historyMode');
+  const mode: HistoryMode =
+    modeRaw === 'local' || modeRaw === 'onchain' || modeRaw === 'both' ? modeRaw : 'both';
+  return {
+    rpcEndpoint: endpoint,
+    cacheEnabled: asBool(pick('historyCacheEnabled'), true),
+    mode,
+  };
 }
 
 /** Last-seen tombstones / disabled ids, for the API-down fallback. */
@@ -313,6 +370,16 @@ function parseAppUpdate(v: unknown): AppUpdate | null {
   };
 }
 
+/** Wallet address for the top-holdings tab: a well-formed 0x
+ *  address, or null when unset, blank, or malformed. An older
+ *  payload without the field parses as null — the tab then shows
+ *  its empty state, never an error. */
+function parseSmcDaoWallet(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  return /^0x[0-9a-fA-F]{40}$/.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Parse a GET /api/sync body. Returns null when the shape is wrong —
  * the caller then keeps its last-known state.
@@ -342,7 +409,9 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
       : [],
     maintenance: parseMaintenance(body.maintenance),
     networkMode: body.networkMode === 'mainnet' ? 'mainnet' : body.networkMode === 'testnet' ? 'testnet' : null,
+    history: parseHistorySettings(body),
     appUpdate: parseAppUpdate(body.appUpdate),
+    smcDaoWallet: parseSmcDaoWallet(body.smcDaoWallet),
   };
 }
 

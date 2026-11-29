@@ -46,6 +46,7 @@ import { ethers } from 'ethers';
 import { getChain, getChainDisplayName } from './chains';
 import { getProvider } from './balances';
 import { recordBroadcastTx } from './localHistory';
+import { waitForReceipt } from './signing';
 import type { AdminTokenEntry } from './adminSync';
 
 export const POOL_CHAIN_ID = 'arc-mainnet';
@@ -618,7 +619,7 @@ export async function ensureTokenAllowance(
     to: spender,
     timestamp: Date.now(),
   });
-  await tx.wait();
+  await waitForReceipt(tx, 'The approval did not go through — nothing was added. Try again.');
   return tx.hash;
 }
 
@@ -765,12 +766,17 @@ export async function mintPosition(
     tokenSymbol: input.symbolA ?? '',
     tokenAddress: input.tokenA,
     amount: input.amountADesired,
-    amountRaw: built.amount1Desired.toString(),
+    amountRaw: (input.tokenA.toLowerCase() === built.token0.toLowerCase()
+      ? built.amount0Desired
+      : built.amount1Desired
+    ).toString(),
     from: fromAddress,
     to: UNISWAP_V3_POSITION_MANAGER,
     timestamp: Date.now(),
   });
-  const receipt = await tx.wait();
+  // A mined-but-reverted mint is a failure: no position was minted,
+  // even though there is a hash. Never report it as added liquidity.
+  const receipt = await waitForReceipt(tx, 'The liquidity position did not go through — nothing was added. Try again.');
   let tokenId: number | null = null;
   let liquidity: bigint | null = null;
   let amount0: bigint | null = null;

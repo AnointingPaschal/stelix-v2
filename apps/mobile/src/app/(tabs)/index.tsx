@@ -193,6 +193,7 @@ export default function Home() {
           </View>
           <Text style={styles.balance} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{bal(total)}</Text>
           <View style={styles.pillsRow}>
+            <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
             <Chip label={chain.nativeSymbol} tone="navy" />
           </View>
           <View style={styles.divider} />
@@ -406,7 +407,7 @@ const styles = StyleSheet.create({
   announceText: { color: COLORS.text, fontSize: 13, lineHeight: 18, marginTop: 4 },
   inner: { padding: 12 },
   lockNote: { color: COLORS.textOnNavyMuted, fontSize: 11, marginTop: 8 },
-  pillsRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
+  pillsRow: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 8 },
   pnlLabel: { color: COLORS.textOnNavyMuted, fontSize: 12, fontWeight: '700' },
   pnlRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   pnlValue: { fontSize: 14, fontWeight: '800' },

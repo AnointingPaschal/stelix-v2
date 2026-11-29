@@ -27,10 +27,10 @@ describe('Discover tab restored, Trade tab removed', () => {
     expect(fs.existsSync(path.join(MOBILE, 'src', 'components', 'TradeConfirmSheet.tsx'))).toBe(false);
   });
 
-  it('the tab bar is exactly Home, Swap, Discover, History, Settings', () => {
+  it('the tab bar is exactly Home, Bridge, Discover, History, Settings', () => {
     const text = src(LAYOUT);
     const titles = [...text.matchAll(/title: '([^']+)'/g)].map((m) => m[1]);
-    expect(titles).toEqual(['Home', 'Swap', 'Discover', 'History', 'Settings']);
+    expect(titles).toEqual(['Home', 'Bridge', 'Discover', 'History', 'Settings']);
   });
 
   it('the tab bar has a Discover route and no Trade route', () => {
@@ -45,7 +45,7 @@ describe('Discover tab restored, Trade tab removed', () => {
 
   it('AppShell BottomNav has the same 5 tabs with a Discover entry', () => {
     const text = src(SHELL);
-    for (const label of ['Home', 'Swap', 'Discover', 'History', 'Settings']) {
+    for (const label of ['Home', 'Bridge', 'Discover', 'History', 'Settings']) {
       expect(text).toContain(`label: '${label}'`);
     }
     expect(text).toContain("route: '/(tabs)/discover'");
@@ -117,11 +117,40 @@ describe('BSC Alpha tab', () => {
     }
   });
 
-  it('Alpha rows never navigate (no chain or contract address in the feed) and the lib fetcher exists', () => {
+  it('Alpha rows never navigate (no contract address in the feed) and the lib fetcher exists', () => {
     const text = src(DISCOVER);
     expect(text).toContain("t.address.startsWith('cmc:')");
     expect(src('src/lib/discover.ts')).toContain('fetchAlphaPage');
     expect(src('src/lib/discover.ts')).toContain('coinmarketcap');
     expect(src('src/lib/discover.ts')).toContain('tagSlugs=binance-alpha');
+  });
+});
+
+describe('Discover rows show a chain badge and no token counts', () => {
+  it('every row renders a chain badge beside the token', () => {
+    const text = src(DISCOVER);
+    expect(text).toContain('chainBadge');
+    expect(text).toContain('discoverChainLabel');
+    expect(text).toContain('resolveDiscoverChainId');
+    expect(text).toContain('trustWalletNativeLogoUrl');
+    expect(text).toContain("accessibilityLabel={`On ${rowChainLabel}`}");
+  });
+
+  it('the lib resolves a chain for every row, including chain-less Alpha rows', () => {
+    const lib = src('src/lib/discover.ts');
+    expect(lib).toContain('export function resolveDiscoverChainId');
+    expect(lib).toContain('export function discoverChainLabel');
+    expect(lib).toContain("if (token.address.startsWith('cmc:')) return 'bnb'");
+  });
+
+  it('no token count is displayed anywhere in Discover', () => {
+    const text = src(DISCOVER);
+    expect(text).not.toContain('countPill');
+    expect(text).not.toContain('countText');
+    // visible.length survives only as the empty-state conditional
+    // (visible.length === 0) — never rendered as a count.
+    expect(text).not.toContain('{visible.length}');
+    expect(text).not.toMatch(/\}\s*tokens</);
+    expect(text).not.toMatch(/tokens`/);
   });
 });

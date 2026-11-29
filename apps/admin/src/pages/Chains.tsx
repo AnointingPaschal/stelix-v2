@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Globe, Link2, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Globe, History, Link2, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
+import { getAddress } from 'ethers'
 import { api } from '../lib/api'
 import { validateChainInput, type ChainFieldErrors, type ChainInput, type ChainStatus } from '../lib/chainValidation'
+import { HISTORY_MODE_LABELS, validateHistorySettingsInput, type HistoryMode } from '../lib/historySettings'
 import type { Chain } from '../lib/types'
 import { LiveNote, PageHeader } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
@@ -85,10 +87,22 @@ export default function Chains() {
   const [toggling, setToggling] = useState('')
   const [networkMode, setNetworkMode] = useState<'testnet' | 'mainnet' | null>(null)
   const [modeBusy, setModeBusy] = useState(false)
+  // History + Discover source settings (served to the wallet in /api/sync).
+  const [smcWallet, setSmcWallet] = useState('')
+  const [rpcEndpoint, setRpcEndpoint] = useState('')
+  const [cacheEnabled, setCacheEnabled] = useState(true)
+  const [historyMode, setHistoryMode] = useState<HistoryMode>('both')
+  const [settingsBusy, setSettingsBusy] = useState(false)
 
   const load = () => {
     api.getChains().then(setChains).catch((e: Error) => setError(e.message))
     api.getNetworkMode().then((d) => setNetworkMode(d.networkMode)).catch(() => undefined)
+    api.getHistorySettings().then((d) => {
+      setSmcWallet(d.smcDaoWallet ?? '')
+      setRpcEndpoint(d.historyRpcEndpoint ?? '')
+      setCacheEnabled(d.historyCacheEnabled)
+      setHistoryMode(d.historyMode)
+    }).catch(() => undefined)
   }
   useEffect(() => { load() }, [])
 
@@ -194,6 +208,41 @@ export default function Chains() {
       )
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not set network mode.') }
     setModeBusy(false)
+  }
+
+  const saveHistorySettings = async () => {
+    setError('')
+    // EIP-55 checksum: getAddress accepts all-lower / all-upper input
+    // and returns the checksummed form; a mixed-case address with a bad
+    // checksum throws, so it is never saved.
+    let smc = smcWallet.trim()
+    if (smc !== '') {
+      try { smc = getAddress(smc) } catch {
+        setError('SMC DAO wallet must be a valid checksummed 0x address (0x + 40 hex characters) — check it and try again, or leave it blank to clear it.')
+        return
+      }
+    }
+    const { settings, errors } = validateHistorySettingsInput({
+      smcDaoWallet: smc === '' ? null : smc,
+      historyRpcEndpoint: rpcEndpoint.trim() === '' ? null : rpcEndpoint.trim(),
+      historyCacheEnabled: cacheEnabled,
+      historyMode,
+    })
+    if (!settings) { setError(errors[0] ?? 'Could not save these settings.'); return }
+    setSettingsBusy(true)
+    try {
+      const saved = await api.saveHistorySettings(settings)
+      setSmcWallet(saved.smcDaoWallet ?? '')
+      setRpcEndpoint(saved.historyRpcEndpoint ?? '')
+      setCacheEnabled(saved.historyCacheEnabled)
+      setHistoryMode(saved.historyMode)
+      setNotice(
+        saved.smcDaoWallet
+          ? 'History settings saved. The wallet picks them up on its next sync, within ~45s.'
+          : 'History settings saved — no SMC DAO wallet is set, so the wallet shows an empty state for that Discover tab until one is added. The wallet picks the settings up on its next sync, within ~45s.',
+      )
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save history settings.') }
+    setSettingsBusy(false)
   }
 
   const renderForm = (f: ChainFormState, errors: ChainFieldErrors, which: 'add' | 'edit') => (
@@ -313,6 +362,35 @@ export default function Chains() {
           <button className="btn mint" disabled={modeBusy || networkMode === 'testnet'} onClick={() => void setMode('testnet')}>Testnet</button>
           <button className="btn" disabled={modeBusy || networkMode === 'mainnet'} onClick={() => void setMode('mainnet')}>Mainnet</button>
           <button className="btn ghost" disabled={modeBusy || networkMode === null} onClick={() => void setMode(null)}>All networks</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><History />History &amp; Discover settings</h2>
+        <p className="muted">
+          These settings reach the wallet on its next sync (within ~45s). The SMC DAO wallet is the source
+          wallet for the wallet&apos;s &ldquo;Top SMC DAO tokens&rdquo; Discover tab — leave it blank and the tab
+          shows an empty state. The RPC endpoint is what the wallet uses to fetch on-chain transactions for
+          History — leave it blank and the wallet uses its default public RPC.
+        </p>
+        <label>SMC DAO wallet address (0x — blank = not set)</label>
+        <input value={smcWallet} onChange={(e) => setSmcWallet(e.target.value)} placeholder="0x… (blank = not set)" />
+        <label>History RPC endpoint (https — blank = wallet default)</label>
+        <input value={rpcEndpoint} onChange={(e) => setRpcEndpoint(e.target.value)} placeholder="https://… (blank = wallet default)" />
+        <label>History mode</label>
+        <select value={historyMode} onChange={(e) => setHistoryMode(e.target.value as HistoryMode)}>
+          {(['local', 'onchain', 'both'] as HistoryMode[]).map((m) => (
+            <option key={m} value={m}>{HISTORY_MODE_LABELS[m]}</option>
+          ))}
+        </select>
+        <label className="check-row">
+          <input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} />
+          Cache history on the phone
+        </label>
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          <button className="btn mint" disabled={settingsBusy} onClick={saveHistorySettings}>
+            {settingsBusy ? 'Saving…' : 'Save history settings'}
+          </button>
         </div>
       </div>
 

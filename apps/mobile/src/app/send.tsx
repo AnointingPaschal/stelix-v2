@@ -95,40 +95,50 @@ export default function Send() {
       return;
     }
     // Live fee estimate from the chain RPC — shown in the signing modal, never invented.
+    // A fee the RPC will not estimate must NOT block the send: the
+    // estimate falls back to a gas budget in lib/send.ts, and if even
+    // that is unavailable the confirm modal shows "Estimated at
+    // signing" and the flow still proceeds — the signing step fails
+    // plainly if the chain really cannot take the transaction.
     setEstimating(true);
     setFeeError('');
+    const native = tokens.find((t) => t.address === '');
+    let est: SendEstimate | null = null;
     try {
-      const native = tokens.find((t) => t.address === '');
-      const est = await estimateSendFee(
+      est = await estimateSendFee(
         { chainId: chain.id, tokenAddress: token.address, tokenSymbol: token.symbol, tokenDecimals: token.decimals, to, amount: amt },
         address,
         native?.price ?? null,
       );
       setFee(est);
-      setSignModal({
-        title: 'Confirm Send',
-        actionLabel: 'Sign & Send',
-        fromAddress: address,
-        toAddress: to,
-        toLabel: 'Recipient',
-        network: getChainDisplayName(chain, availableChains),
-        rows: [
-          { label: 'You send', value: `${fmtNum(amt)} ${token.symbol}` },
-          { label: 'Value', value: token.price === null ? 'Price unavailable' : fmtUsd(amt * token.price) },
-          {
-            label: 'Network fee (est.)',
-            value: `${est.feeNative} ${chain.nativeSymbol}${est.feeUsd !== null ? ` (≈ ${fmtUsd(est.feeUsd)})` : ''}`,
-          },
-          { label: 'Gas limit', value: est.gasLimit.toString() },
-        ],
-        explorerBase: chain.explorerUrl,
-      });
     } catch {
-      setFeeError('Could not estimate the network fee.');
-      setFormError('Could not estimate the network fee. Try again.');
-    } finally {
-      setEstimating(false);
+      setFee(null);
     }
+    setSignModal({
+      title: 'Confirm Send',
+      actionLabel: 'Sign & Send',
+      fromAddress: address,
+      toAddress: to,
+      toLabel: 'Recipient',
+      network: getChainDisplayName(chain, availableChains),
+      rows: [
+        { label: 'You send', value: `${fmtNum(amt)} ${token.symbol}` },
+        { label: 'Value', value: token.price === null ? 'Price unavailable' : fmtUsd(amt * token.price) },
+        {
+          label: 'Network fee (est.)',
+          value:
+            est !== null
+              ? `${est.feeNative} ${chain.nativeSymbol}${est.feeUsd !== null ? ` (≈ ${fmtUsd(est.feeUsd)})` : ''}`
+              : 'Estimated at signing',
+        },
+      ],
+      details:
+        est !== null
+          ? [{ label: 'Gas limit', value: est.gasLimit.toString() }]
+          : [],
+      explorerBase: chain.explorerUrl,
+    });
+    setEstimating(false);
   }
 
   async function signSend(password: string): Promise<SignTxResult> {
@@ -392,7 +402,7 @@ const styles = StyleSheet.create({
   emptyBtn: { marginTop: 16 },
   emptyTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800' },
   hint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 6 },
-  feeError: { color: COLORS.red, fontSize: 12, lineHeight: 17, marginTop: 6 },
+  feeError: { color: COLORS.text, fontSize: 12, lineHeight: 17, marginTop: 6 },
   sentLine: { color: COLORS.mintDark, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
   inner: { padding: 12 },
   label: { color: COLORS.textMuted, fontSize: 11, fontWeight: '700', letterSpacing: 1, marginTop: 14 },

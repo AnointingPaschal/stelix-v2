@@ -16,6 +16,7 @@ import * as Clipboard from 'expo-clipboard';
 import { ArrowDown, ArrowUp, Check, ChevronLeft, Copy, ExternalLink } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { BottomNav } from '../../components/AppShell';
+import { TokenLogo } from '../../components/TokenLogo';
 import { Skeleton } from '../../components/ui';
 import { useApp } from '../../store/AppContext';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName } from '../../lib/chains';
@@ -121,6 +122,9 @@ export default function TransactionDetail() {
     return match?.priceUsd ?? null;
   }, [tokens, tx]);
   const usd = tx?.usd ?? (tokenPrice !== null && tx ? tx.amount * tokenPrice : null);
+  /** The wallet's own record for this token, so the hero can show its
+   *  real logo; a history-only token (no longer held) has no logo. */
+  const heroToken = tx ? tokens.find((t) => t.symbol === tx.token && t.chainId === tx.chainId) ?? null : null;
   const status = tx?.status ?? 'confirmed';
   const dateText = tx && tx.at > 0 ? fmtDateTime(tx.at) : '—';
 
@@ -175,9 +179,13 @@ export default function TransactionDetail() {
       ) : (
         <>
           <View style={styles.hero}>
-            <View style={[styles.icon, received ? styles.iconIn : styles.iconOut]}>
-              {received ? <ArrowDown size={22} color={COLORS.mintDark} /> : <ArrowUp size={22} color={COLORS.text} />}
-            </View>
+            {heroToken ? (
+              <TokenLogo chainId={heroToken.chainId} address={heroToken.address} symbol={heroToken.symbol} size={44} logoUrl={heroToken.logoUrl} />
+            ) : (
+              <View style={[styles.icon, received ? styles.iconIn : styles.iconOut]}>
+                {received ? <ArrowDown size={22} color={COLORS.mintDark} /> : <ArrowUp size={22} color={COLORS.text} />}
+              </View>
+            )}
             <Text style={[styles.amount, { color: received ? COLORS.mintDark : COLORS.text }]}>
               {received ? '+' : '-'}
               {fmtNum(tx.amount, 4)} {tx.token}
@@ -234,9 +242,12 @@ export default function TransactionDetail() {
               />
             </Row>
             <Row label="Network">
-              <Text style={styles.value}>
-                {getChainDisplayName(chain, availableChains)}
-              </Text>
+              <View style={styles.networkValue}>
+                <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
+                <Text style={styles.value}>
+                  {getChainDisplayName(chain, availableChains)}
+                </Text>
+              </View>
             </Row>
             <Row label="Block">
               <Text style={styles.value}>{tx.blockNumber !== null ? String(tx.blockNumber) : '—'}</Text>
@@ -315,6 +326,7 @@ const styles = StyleSheet.create({
   iconOut: { backgroundColor: COLORS.bgMuted },
   inner: { padding: 12 },
   label: { color: COLORS.textMuted, flexShrink: 0, fontSize: 13, width: 110 },
+  networkValue: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   note: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 12 },
   pill: { borderRadius: 999, marginTop: 12, paddingHorizontal: 12, paddingVertical: 5 },
   pillBad: { backgroundColor: COLORS.redSoft },

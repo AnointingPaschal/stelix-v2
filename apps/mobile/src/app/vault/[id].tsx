@@ -30,6 +30,7 @@ import {
 } from '../../lib/vault';
 import { Btn, Card, Chip, ProgressBar, SectionTitle, centeredContent } from '../../components/ui';
 import { BottomNav } from '../../components/AppShell';
+import { TokenLogo } from '../../components/TokenLogo';
 import { PriceChart } from '../../components/PriceChart';
 import {
   SignTransactionModal,
@@ -117,27 +118,28 @@ export default function LockDetail() {
 
   /** Open the shared signing modal for one vault action. Nothing is
    *  signed here — the modal collects the session password (or
-   *  biometrics) and calls signVaultTx below. */
+   *  biometrics) and calls signVaultTx below. `rows` are the essentials
+   *  shown up front; `details` sit behind the modal's Details
+   *  expander. */
   function openSign(
     label: string,
     actionLabel: string,
     rows: { label: string; value: string; danger?: boolean }[],
+    details: { label: string; value: string; danger?: boolean }[],
     warning: string | null,
     run: PendingVaultSign['run'],
     onDone: (hash: string) => void,
   ) {
     if (!lock) return;
-    const vault = getVaultDeploymentStatus(lock.chainId);
     setNotice('');
     setSignModal({
       request: {
         title: `Confirm ${label}`,
         actionLabel,
         fromAddress: address,
-        toAddress: vault.deployed ? vault.address : '—',
-        toLabel: 'Vault',
         network: getChainDisplayName(chain, availableChains),
         rows,
+        details,
         warning,
         explorerBase: chain.explorerUrl,
       },
@@ -174,8 +176,8 @@ export default function LockDetail() {
       [
         { label: 'You claim', value: `${fmtNum(lock.amountRemaining)} ${lock.tokenSymbol}` },
         { label: 'Value', value: fmtUsd(value) },
-        { label: 'Lock', value: lock.id },
       ],
+      [{ label: 'Lock', value: lock.id }],
       null,
       (signer) => claimMaturedOnChain(signer, lock.chainId, onChain.lockId, lockVaultAddress, {
         type: 'claim',
@@ -214,8 +216,8 @@ export default function LockDetail() {
       [
         { label: 'You claim', value: `${fmtNum(soldAmount)} ${lock.tokenSymbol} (${stage.percent}% at ${stage.multiple}x)` },
         { label: 'Value', value: fmtUsd(soldAmount * currentPrice) },
-        { label: 'Lock', value: lock.id },
       ],
+      [{ label: 'Lock', value: lock.id }],
       null,
       (signer) => claimTriggeredStageOnChain(signer, lock.chainId, onChain.lockId, dueStageIndex, lockVaultAddress, {
         type: 'claim',
@@ -254,8 +256,8 @@ export default function LockDetail() {
       [
         { label: 'You receive', value: `${fmtNum(Math.max(0, lock.amountRemaining - penalty))} ${lock.tokenSymbol}` },
         { label: 'Penalty', value: penalty > 0 ? `${fmtNum(penalty)} ${lock.tokenSymbol} (${lock.penaltyBps / 100}%)` : 'None' },
-        { label: 'Lock', value: lock.id },
       ],
+      [{ label: 'Lock', value: lock.id }],
       'Completing the break returns the remaining funds (minus any penalty) to your wallet.',
       (signer) => executeBreakOnChain(signer, lock.chainId, onChain.lockId, lockVaultAddress, {
         type: 'break',
@@ -294,6 +296,7 @@ export default function LockDetail() {
         { label: 'Penalty', value: penalty > 0 ? `${fmtNum(penalty)} ${lock.tokenSymbol} (${lock.penaltyBps / 100}%)` : 'None' },
         { label: 'Cooling-off', value: lock.breakMode === 'guardian' ? '48 hours' : '24 hours' },
       ],
+      [],
       penalty > 0
         ? `Early break costs ${fmtNum(penalty)} ${lock.tokenSymbol} (${lock.penaltyBps / 100}% penalty) after a ${lock.breakMode === 'guardian' ? '48' : '24'}-hour cooling-off period. The penalty is waived only when a target or the date triggers the exit.`
         : 'This break has no token penalty, but it still needs the cooling-off period.',
@@ -317,10 +320,18 @@ export default function LockDetail() {
       <Pressable onPress={() => router.back()} hitSlop={8} accessibilityLabel="Back" style={styles.backBtn}>
         <ChevronLeft size={22} color={COLORS.text} />
       </Pressable>
-      <Text style={styles.title}>{lock.id}</Text>
-      <Text style={styles.sub}>
-        {fmtNum(lock.amountRemaining)} {lock.tokenSymbol} · {getChainDisplayName(chain, availableChains)} · {lock.status.replace('-', ' ')}
-      </Text>
+      <View style={styles.lockHead}>
+        <TokenLogo chainId={lock.chainId} address={lock.tokenAddress} symbol={lock.tokenSymbol} size={44} logoUrl={storeToken?.logoUrl} />
+        <View style={styles.lockHeadText}>
+          <Text style={styles.title}>{lock.id}</Text>
+          <View style={styles.subRow}>
+            <TokenLogo chainId={lock.chainId} address="" symbol={chain.nativeSymbol} size={16} fallbackTone="light" />
+            <Text style={styles.sub}>
+              {fmtNum(lock.amountRemaining)} {lock.tokenSymbol} · {getChainDisplayName(chain, availableChains)} · {lock.status.replace('-', ' ')}
+            </Text>
+          </View>
+        </View>
+      </View>
 
       <Card dark style={styles.valueCard}>
         <Text style={styles.label}>Current value</Text>
@@ -473,6 +484,8 @@ const styles = StyleSheet.create({
   hint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 8 },
   inner: { padding: 12 },
   label: { color: COLORS.textOnNavyMuted, fontSize: 12, fontWeight: '700' },
+  lockHead: { alignItems: 'center', flexDirection: 'row', gap: 12 },
+  lockHeadText: { flex: 1, minWidth: 0 },
   missing: { backgroundColor: COLORS.bg, flex: 1, gap: 12, justifyContent: 'center', padding: 16 },
   missingBody: { color: COLORS.textMuted, fontSize: 12 },
   notice: { color: COLORS.red, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
@@ -484,7 +497,8 @@ const styles = StyleSheet.create({
   stageRow: { alignItems: 'center', flexDirection: 'row', gap: 8, paddingVertical: 6 },
   stageText: { color: COLORS.text, flex: 1, fontSize: 12, fontWeight: '700' },
   stageUsd: { color: COLORS.textMuted, fontSize: 12 },
-  sub: { color: COLORS.textMuted, fontSize: 12, marginTop: 4 },
+  sub: { color: COLORS.textMuted, flex: 1, fontSize: 12, marginTop: 0 },
+  subRow: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 4 },
   targetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', marginBottom: 8 },
   targetText: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
   termLabel: { color: COLORS.textMuted, flexShrink: 0, fontSize: 12 },

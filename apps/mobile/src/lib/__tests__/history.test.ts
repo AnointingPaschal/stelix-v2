@@ -1,15 +1,21 @@
 /** History dust/spam filter + keyless Blockscout history for Arc. */
 import * as fs from 'fs';
 import * as path from 'path';
-import { EXPLORER_API_KEY_STORAGE_KEY, fetchHistory, fetchRpcLogHistory, filterHistory, getExplorerApiKeyAsync, historyRowStatus, isDustOrSpam, localTxToTxRecord, mergeHistoryTxs, type TxRecord } from '../history';
+import { EXPLORER_API_KEY_STORAGE_KEY, fetchHistory, fetchRpcLogHistory, filterHistory, getExplorerApiKeyAsync, HISTORY_CACHE_TTL_MS, historyRowStatus, isDustOrSpam, localTxToTxRecord, mergeHistoryTxs, resolveHistorySettings, type TxRecord } from '../history';
 import { clearAllLocalHistory, recordLocalTx, type LocalTxRecord, type NewLocalTx } from '../localHistory';
 import { kvDelete, kvSet } from '../storage';
 
 // The kv store is shared across tests in this file (in-memory map in
 // Jest): every test starts from an empty local ledger, so fetchHistory
 // merge tests never leak records into the older on-chain-only tests.
+// The on-device history cache is shared the same way — clear it too,
+// or a cached copy from an earlier test would answer a later one
+// (the cache now defaults ON) instead of the mocked endpoint.
 beforeEach(async () => {
   await clearAllLocalHistory();
+  await kvDelete(`stelix_history_cache_v1:arc-mainnet:${ME.toLowerCase()}`);
+  await kvDelete('stelix_history_cache_v1:bnb:0xfb1aaa0000000000000000000000000000007b0b');
+  await kvDelete(`stelix_history_cache_v1:bnb:${ME.toLowerCase()}`);
 });
 
 const ME = '0xfb1aaa0000000000000000000000000000007b0b2b';
@@ -26,7 +32,7 @@ function mockBlockscout() {
             from: { hash: OTHER },
             to: { hash: ME },
             timestamp: '2026-11-27T12:47:00.000000Z',
-            token: { symbol: 'USDC', decimals: '6', name: 'USD Coin' },
+            token: { symbol: 'USDC', decimals: '6', name: 'USD Coin', address: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' },
             total: { value: '30000000' },
             transaction_hash: '0xabc123',
           },
@@ -70,6 +76,8 @@ describe('Blockscout history (Arc, no API key)', () => {
     expect(res.txs[0].token).toBe('USDC');
     expect(res.txs[0].amount).toBe(30);
     expect(res.txs[0].counterparty).toBe(OTHER);
+    // The row's logo resolves from the token contract address.
+    expect(res.txs[0].tokenAddress).toBe('0x036CbD53842c5426634e7929541eC2318f3dCF7e');
   });
 });
 
@@ -194,6 +202,7 @@ describe('getExplorerApiKeyAsync (env wins, then key saved in Settings)', () => 
     expect(res.txs[0].amount).toBe(5);
     expect(res.txs[0].kind).toBe('received');
     expect(res.txs[0].counterparty).toBe(OTHER);
+    expect(res.txs[0].tokenAddress).toBe(usdt.toLowerCase());
   });
 
   it('when the public RPC refuses log queries, BNB history reports error — never a key request', async () => {
@@ -304,6 +313,7 @@ describe('localTxToTxRecord', () => {
       hash: '0xaaa1',
       kind: 'sent',
       token: 'USDC',
+      tokenAddress: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
       amount: 12.5,
       amountRaw: '12500000',
       status: 'pending',
@@ -350,7 +360,7 @@ describe('mergeHistoryTxs', () => {
     expect(merged[0].status).toBe('pending');
   });
 
-  it('local records come first (newest first), then on-chain rows', () => {
+  it('merges newest-first across BOTH sources (a newer on-chain row outranks an older local row)', () => {
     const local = [
       localRec({ hash: '0xlocal-old', timestamp: NOW_B - 1000 }),
       localRec({ hash: '0xlocal-new', timestamp: NOW_B }),
@@ -360,7 +370,7 @@ describe('mergeHistoryTxs', () => {
       tx({ id: '0xchain2', hash: '0xchain2', at: NOW_B - 5000 }),
     ];
     const merged = mergeHistoryTxs(local, onChain);
-    expect(merged.map((r) => r.hash)).toEqual(['0xlocal-new', '0xlocal-old', '0xchain1', '0xchain2']);
+    expect(merged.map((r) => r.hash)).toEqual(['0xchain1', '0xlocal-new', '0xlocal-old', '0xchain2']);
   });
 
   it('keeps on-chain-only rows (incoming transfers, pre-ledger history)', () => {
@@ -419,6 +429,215 @@ describe('fetchHistory merges the local ledger (Phase B integration)', () => {
     expect(res.txs).toHaveLength(1);
     expect(res.txs[0].hash).toBe('0xonly-local');
     expect(res.txs[0].status).toBe('failed');
+    // ...and the screen is told past activity could not be fully loaded.
+    expect(res.notice).toMatch(/could not be loaded/i);
+  });
+
+  it('a local record from ANOTHER wallet on the same chain still shows (Circle wallet)', async () => {
+    await recordLocalTx(
+      newLocalTx({ hash: '0xother-wallet', amount: '3', status: 'confirmed', timestamp: NOW_B, wallet: OTHER.toLowerCase() }),
+    );
+    mockBlockscout();
+    const res = await fetchHistory('arc-mainnet', ME);
+    expect(res.status).toBe('ok');
+    expect(res.txs.map((t) => t.hash)).toContain('0xother-wallet');
+    expect(res.txs.map((t) => t.hash)).toContain('0xabc123');
+  });
+
+  it('Blockscout partial failure: one endpoint down still returns the other endpoint rows, with a note', async () => {
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+    global.fetch = jest.fn(async (url: string) => {
+      if (url.includes('/token-transfers')) {
+        // Challenge page instead of JSON (Arc explorer behaviour).
+        return { ok: true, status: 200, json: async () => { throw new Error('not JSON'); } } as unknown as Response;
+      }
+      if (url.includes('/transactions')) {
+        return ok({
+          items: [
+            {
+              hash: '0xnative1',
+              block_number: 123456,
+              from: { hash: ME },
+              to: { hash: OTHER },
+              value: '1000000',
+              timestamp: '2026-11-27T12:47:00.000000Z',
+              status: 'ok',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('arc-mainnet', ME);
+    expect(res.status).toBe('ok');
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].hash).toBe('0xnative1');
+    expect(res.notice).toMatch(/could not be loaded/i);
+  });
+
+  it('Blockscout down + empty log scan on Arc: no blank screen without an explanation', async () => {
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+    global.fetch = jest.fn(async (_url: string, init?: { body?: string }) => {
+      if (init?.body) {
+        const body = JSON.parse(String(init.body)) as { method?: string };
+        if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100000' });
+        if (body.method === 'eth_getLogs') return ok({ jsonrpc: '2.0', id: 1, result: [] });
+        throw new Error(`unexpected RPC call: ${body.method}`);
+      }
+      // Both Blockscout endpoints challenged.
+      return { ok: false, status: 403, json: async () => ({}) } as Response;
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('arc-mainnet', ME);
+    expect(res.status).toBe('ok');
+    expect(res.txs).toHaveLength(0);
+    expect(res.notice).toMatch(/could not be loaded/i);
+    expect(res.notice ?? '').not.toMatch(/blockscout|api key|rpc|explorer/i);
+  });
+
+  it('tokenAddresses are passed to the log scan, so an imported token transfer is visible', async () => {
+    const STX = '0x430e57ed7487d606b2ABe1ca08aa3D6d62141ad9';
+    const ME2 = '0xfb1aaa0000000000000000000000000000007b0b';
+    const seenAddresses: string[][] = [];
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+    global.fetch = jest.fn(async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: { address?: string[] }[] };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100' });
+      if (body.method === 'eth_getLogs') {
+        seenAddresses.push(body.params?.[0]?.address ?? []);
+        return ok({ jsonrpc: '2.0', id: 1, result: [] });
+      }
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('bnb', ME2, { tokenAddresses: [STX] });
+    expect(res.status).toBe('ok');
+    expect(seenAddresses.length).toBeGreaterThan(0);
+    expect(seenAddresses[0]).toContain(STX.toLowerCase());
+  });
+});
+
+describe('History admin controls (mode / RPC endpoint / cache)', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  // The on-device cache is keyed by chain + address; clear it between
+  // tests so a cached copy from one test never answers the next.
+  beforeEach(async () => {
+    await kvDelete(`stelix_history_cache_v1:arc-mainnet:${ME.toLowerCase()}`);
+    await kvDelete('stelix_history_cache_v1:bnb:0xfb1aaa0000000000000000000000000000007b0b');
+  });
+
+  const bothOff = { rpcEndpoint: null, cacheEnabled: false, mode: 'both' as const };
+
+  it('mode local: only the ledger renders, and no on-chain call is made', async () => {
+    await recordLocalTx(newLocalTx({ hash: '0xlocal-only', amount: '7', status: 'pending', timestamp: NOW_B }));
+    global.fetch = jest.fn(async () => {
+      throw new Error('must not be called in local mode');
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('arc-mainnet', ME, {
+      historySettings: { rpcEndpoint: null, cacheEnabled: false, mode: 'local' },
+    });
+    expect(res.status).toBe('ok');
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].hash).toBe('0xlocal-only');
+    expect(res.notice).toBeNull();
+  });
+
+  it('mode onchain: only fetched rows render, the ledger is skipped', async () => {
+    await recordLocalTx(newLocalTx({ hash: '0xlocal-only', amount: '7', status: 'pending', timestamp: NOW_B }));
+    mockBlockscout();
+    const res = await fetchHistory('arc-mainnet', ME, {
+      historySettings: { rpcEndpoint: null, cacheEnabled: false, mode: 'onchain' },
+    });
+    expect(res.status).toBe('ok');
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].hash).toBe('0xabc123');
+  });
+
+  it('an unknown mode falls back to both', async () => {
+    expect(resolveHistorySettings({ rpcEndpoint: null, cacheEnabled: false, mode: 'everything' as never }).mode).toBe('both');
+    mockBlockscout();
+    const res = await fetchHistory('arc-mainnet', ME, {
+      historySettings: { rpcEndpoint: null, cacheEnabled: false, mode: 'everything' as never },
+    });
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].hash).toBe('0xabc123');
+  });
+
+  it('the admin RPC endpoint replaces the default RPC for the log scan', async () => {
+    const ME2 = '0xfb1aaa0000000000000000000000000000007b0b';
+    const seenUrls: string[] = [];
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+    global.fetch = jest.fn(async (url: string, init?: { body?: string }) => {
+      seenUrls.push(url);
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100' });
+      if (body.method === 'eth_getLogs') return ok({ jsonrpc: '2.0', id: 1, result: [] });
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('bnb', ME2, {
+      historySettings: { rpcEndpoint: 'https://custom-rpc.example', cacheEnabled: false, mode: 'both' },
+    });
+    expect(res.status).toBe('ok');
+    expect(seenUrls.length).toBeGreaterThan(0);
+    expect(seenUrls.every((u) => u === 'https://custom-rpc.example')).toBe(true);
+  });
+
+  it('a non-http endpoint is ignored and the default RPC is used', async () => {
+    expect(resolveHistorySettings({ rpcEndpoint: 'ftp://not-http', cacheEnabled: false, mode: 'both' }).rpcEndpoint).toBeNull();
+  });
+
+  it('cache on: the second load reuses the on-device copy without calling the endpoint', async () => {
+    mockBlockscout();
+    const fetchMock = global.fetch as jest.Mock;
+    const settings = { rpcEndpoint: null, cacheEnabled: true, mode: 'both' as const };
+    const first = await fetchHistory('arc-mainnet', ME, { historySettings: settings });
+    expect(first.txs).toHaveLength(1);
+    const callsAfterFirst = fetchMock.mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+    const second = await fetchHistory('arc-mainnet', ME, { historySettings: settings });
+    expect(second.txs).toHaveLength(1);
+    expect(second.txs[0].hash).toBe('0xabc123');
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirst);
+  });
+
+  it('cache on + explicit refresh bypasses a fresh copy and calls the endpoint again', async () => {
+    mockBlockscout();
+    const fetchMock = global.fetch as jest.Mock;
+    const settings = { rpcEndpoint: null, cacheEnabled: true, mode: 'both' as const };
+    await fetchHistory('arc-mainnet', ME, { historySettings: settings });
+    const callsAfterFirst = fetchMock.mock.calls.length;
+    const refreshed = await fetchHistory('arc-mainnet', ME, { historySettings: settings, forceRefresh: true });
+    expect(refreshed.txs).toHaveLength(1);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+  });
+
+  it('cache on + stale copy + failed fetch: the stale copy still shows, with a note', async () => {
+    mockBlockscout();
+    const settings = { rpcEndpoint: null, cacheEnabled: true, mode: 'both' as const };
+    const first = await fetchHistory('arc-mainnet', ME, { historySettings: settings, now: NOW_B });
+    expect(first.txs).toHaveLength(1);
+    global.fetch = jest.fn(async () => {
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('arc-mainnet', ME, {
+      historySettings: settings,
+      now: NOW_B + HISTORY_CACHE_TTL_MS + 1000,
+    });
+    expect(res.status).toBe('ok');
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].hash).toBe('0xabc123');
+    expect(res.notice).toMatch(/could not be loaded/i);
+  });
+
+  it('cache explicitly off: every load calls the endpoint', async () => {
+    mockBlockscout();
+    const fetchMock = global.fetch as jest.Mock;
+    await fetchHistory('arc-mainnet', ME, { historySettings: bothOff });
+    const callsAfterFirst = fetchMock.mock.calls.length;
+    await fetchHistory('arc-mainnet', ME, { historySettings: bothOff });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterFirst);
   });
 });
 
@@ -433,6 +652,32 @@ describe('History screen row states (source checks — Jest is node-only)', () =
     expect(screen).toContain('statusFailed');
     expect(screen).toContain('statusUnknown');
     expect(screen).toMatch(/t\.status === 'confirmed' \? date : rowStatus\.label/);
+  });
+
+  it('shows the partial-load note and an explanatory empty state instead of a bare list', () => {
+    expect(screen).toContain('historyNotice');
+    expect(screen).toContain('styles.notice');
+    expect(screen).toContain('could not be loaded');
+    expect(screen).toContain('Pull to refresh to try again');
+  });
+
+  it('shows a plain subtitle for local mode instead of the on-chain line', () => {
+    expect(screen).toContain('historySettings');
+    expect(screen).toContain('Your activity in this app');
+  });
+
+  it('shows each row with the token logo and the chain badge, never a letter or a network-type word', () => {
+    expect(screen).toContain('useTokenLogo');
+    expect(screen).toContain('HistoryTokenIcon');
+    expect(screen).toContain('tokenPlaceholder');
+    expect(screen).toContain('discoverChainLabel');
+    expect(screen).toContain('trustWalletNativeLogoUrl');
+    expect(screen).toContain('chainBadge');
+    // No letter fallback, no direction arrows as the row icon.
+    expect(screen).not.toContain('<TokenLogo');
+    expect(screen).not.toContain('ArrowDown');
+    expect(screen).not.toContain('ArrowUp');
+    expect(screen).not.toMatch(/Mainnet|Testnet/);
   });
 
   it('labels the local-only kinds and keeps the tap-to-detail behaviour', () => {

@@ -19,6 +19,12 @@ export interface DerivedNotification {
   body: string;
   at: number;
   kind: DerivedNotificationKind;
+  /** Token the alert is about, so the Notifications screen can show
+   *  its real logo beside the row (stored notifications carry no
+   *  token identity and keep the bell icon). */
+  chainId: string;
+  tokenAddress: string;
+  tokenSymbol: string;
 }
 
 const DAY_MS = 86_400_000;
@@ -37,6 +43,7 @@ export function deriveLockNotifications(
     if (lock.status === 'completed' || lock.status === 'broken') continue;
     const price = priceOf(lock.tokenSymbol) ?? lock.entryPrice;
     const matured = now >= lock.unlockTime;
+    const token = { chainId: lock.chainId, tokenAddress: lock.tokenAddress, tokenSymbol: lock.tokenSymbol };
 
     if (matured) {
       out.push({
@@ -45,6 +52,7 @@ export function deriveLockNotifications(
         body: `${lock.amountRemaining} ${lock.tokenSymbol} unlocked. Open the lock to claim it back to your wallet.`,
         at: lock.unlockTime,
         kind: 'maturity',
+        ...token,
       });
     } else if (lock.unlockTime - now <= 7 * DAY_MS) {
       const days = daysUntil(lock.unlockTime - now);
@@ -54,6 +62,7 @@ export function deriveLockNotifications(
         body: `${lock.amountRemaining} ${lock.tokenSymbol} unlocks on ${new Date(lock.unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}.`,
         at: now,
         kind: 'maturity',
+        ...token,
       });
     }
 
@@ -66,6 +75,7 @@ export function deriveLockNotifications(
           body: `${lock.tokenSymbol} hit its ${lock.targetMultiple}x target. The exit runs on the confirmed 30-minute average price.`,
           at: now,
           kind: 'target',
+        ...token,
         });
       } else if (progress >= 0.8) {
         out.push({
@@ -74,6 +84,7 @@ export function deriveLockNotifications(
           body: `${lock.tokenSymbol} is 80% of the way to its ${lock.targetMultiple}x target.`,
           at: now,
           kind: 'target',
+        ...token,
         });
       } else if (progress >= 0.5) {
         out.push({
@@ -82,6 +93,7 @@ export function deriveLockNotifications(
           body: `${lock.tokenSymbol} is halfway to its ${lock.targetMultiple}x target.`,
           at: now,
           kind: 'target',
+        ...token,
         });
       }
     }
@@ -94,6 +106,7 @@ export function deriveLockNotifications(
         body: `${lock.tokenSymbol} fell ${lock.trailingStopBps / 100}% from its peak — the remainder auto-sells.`,
         at: now,
         kind: 'trailing',
+        ...token,
       });
     }
 
@@ -107,6 +120,7 @@ export function deriveLockNotifications(
           body: `Your ${lock.tokenSymbol} lock break can be executed in ${daysUntil(readyAt - now)} day${daysUntil(readyAt - now) === 1 ? '' : 's'} (cooling-off ends ${new Date(readyAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}).`,
           at: lock.breakRequestedAt,
           kind: 'break',
+          ...token,
         });
       }
     }

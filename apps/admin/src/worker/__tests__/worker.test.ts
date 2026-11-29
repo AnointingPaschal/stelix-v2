@@ -104,6 +104,12 @@ class FakeD1 {
   }
 
   mutate(sql: string, params: unknown[]): number | undefined {
+    // DELETE FROM admin_settings WHERE key = ? (clearing a setting):
+    // the generic DELETE below only matches WHERE id/ip = ?.
+    if (/DELETE FROM\s+admin_settings/i.test(sql)) {
+      this.tables.admin_settings = this.rows('admin_settings').filter((r) => r.key !== params[0])
+      return undefined
+    }
     // Upserts used by the Worker.
     if (/INTO\s+login_attempts/i.test(sql)) {
       const ip = String(params[0])
@@ -509,6 +515,87 @@ describe('Worker API (live endpoints, no sample data)', () => {
     const sync = await call(env, '/api/sync')
     expect(sync.body.appUpdate).toEqual({ version: '2.1.0', notes: 'Faster locks.', url: 'https://example.com/stelix-2.1.0.apk', force: true })
     expect(sync.body.version).toBe(1)
+  })
+
+  it('history settings: defaults in /api/sync, round-trip through the admin, invalid values rejected, clear returns null', async () => {
+    // Defaults before anything is saved: no wallet, no custom RPC,
+    // cache on, both sources — with the exact sync field names/types.
+    const before = await call(env, '/api/sync')
+    expect(before.body.smcDaoWallet).toBeNull()
+    expect(before.body.historyRpcEndpoint).toBeNull()
+    expect(before.body.historyCacheEnabled).toBe(true)
+    expect(before.body.historyMode).toBe('both')
+    const adminBefore = await call(env, '/api/admin/history-settings', { token })
+    expect(adminBefore.status).toBe(200)
+    expect(adminBefore.body.smcDaoWallet).toBeNull()
+    expect(adminBefore.body.historyCacheEnabled).toBe(true)
+    expect(adminBefore.body.historyMode).toBe('both')
+    const noAuth = await call(env, '/api/admin/history-settings', { method: 'POST', body: { historyMode: 'local' } })
+    expect(noAuth.status).toBe(401)
+
+    // Invalid values are rejected and change nothing.
+    const badWallet = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { smcDaoWallet: '0x1234' } })
+    expect(badWallet.status).toBe(400)
+    expect(String(badWallet.body.error)).toMatch(/SMC DAO wallet/)
+    const badRpc = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { historyRpcEndpoint: 'http://rpc.example.com' } })
+    expect(badRpc.status).toBe(400)
+    expect(String(badRpc.body.error)).toMatch(/https/)
+    const badMode = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { historyMode: 'all' } })
+    expect(badMode.status).toBe(400)
+    expect(String(badMode.body.error)).toMatch(/historyMode/)
+    const badCache = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { historyCacheEnabled: 'yes' } })
+    expect(badCache.status).toBe(400)
+    const syncUnchanged = await call(env, '/api/sync')
+    expect(syncUnchanged.body.smcDaoWallet).toBeNull()
+    expect(syncUnchanged.body.historyMode).toBe('both')
+
+    // A full save round-trips into /api/sync and bumps the version.
+    const versionBefore = syncUnchanged.body.version as number
+    const saved = await call(env, '/api/admin/history-settings', {
+      method: 'POST', token,
+      body: {
+        smcDaoWallet: '0x1111111111111111111111111111111111111111',
+        historyRpcEndpoint: 'https://rpc.example.com',
+        historyCacheEnabled: false,
+        historyMode: 'onchain',
+      },
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.body.smcDaoWallet).toBe('0x1111111111111111111111111111111111111111')
+    expect(saved.body.historyRpcEndpoint).toBe('https://rpc.example.com')
+    expect(saved.body.historyCacheEnabled).toBe(false)
+    expect(saved.body.historyMode).toBe('onchain')
+    const sync = await call(env, '/api/sync')
+    expect(sync.body.version).toBe(versionBefore + 1)
+    expect(sync.body.smcDaoWallet).toBe('0x1111111111111111111111111111111111111111')
+    expect(typeof sync.body.smcDaoWallet).toBe('string')
+    expect(sync.body.historyRpcEndpoint).toBe('https://rpc.example.com')
+    expect(sync.body.historyCacheEnabled).toBe(false)
+    expect(typeof sync.body.historyCacheEnabled).toBe('boolean')
+    expect(sync.body.historyMode).toBe('onchain')
+    // The stored rows are the admin_settings keys, 0/1 for the flag.
+    expect((db.tables.admin_settings as { key: string; value: string }[]).find((r) => r.key === 'smc_dao_wallet')?.value)
+      .toBe('0x1111111111111111111111111111111111111111')
+    expect((db.tables.admin_settings as { key: string; value: string }[]).find((r) => r.key === 'history_cache_enabled')?.value).toBe('0')
+    expect((db.tables.admin_settings as { key: string; value: string }[]).find((r) => r.key === 'history_mode')?.value).toBe('onchain')
+
+    // Partial update: only the mode changes, the rest is untouched.
+    const partial = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { historyMode: 'local' } })
+    expect(partial.status).toBe(200)
+    expect(partial.body.historyMode).toBe('local')
+    expect(partial.body.smcDaoWallet).toBe('0x1111111111111111111111111111111111111111')
+    expect(partial.body.historyCacheEnabled).toBe(false)
+
+    // Clearing the wallet and the RPC endpoint serves null again.
+    const cleared = await call(env, '/api/admin/history-settings', { method: 'POST', token, body: { smcDaoWallet: '', historyRpcEndpoint: null } })
+    expect(cleared.status).toBe(200)
+    expect(cleared.body.smcDaoWallet).toBeNull()
+    expect(cleared.body.historyRpcEndpoint).toBeNull()
+    expect(cleared.body.historyMode).toBe('local')
+    const syncCleared = await call(env, '/api/sync')
+    expect(syncCleared.body.smcDaoWallet).toBeNull()
+    expect(syncCleared.body.historyRpcEndpoint).toBeNull()
+    expect((db.tables.admin_settings as { key: string }[]).some((r) => r.key === 'smc_dao_wallet')).toBe(false)
   })
 
   it('config: publishes a signed config and the public feed verifies the signature', async () => {

@@ -1,4 +1,5 @@
-/** Bridge USDC — move native USDC between supported chains.
+/** Bridge USDC — a bottom-tab screen: move native USDC between
+ *  supported chains.
  *
  *  USDC ONLY. Three steps, each explained before signing:
  *   1. Burn — approve + burn USDC on the source chain (one signing).
@@ -18,14 +19,14 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowDownUp, ChevronDown } from 'lucide-react-native';
 import { ethers } from 'ethers';
-import { COLORS } from '../theme';
-import { useApp } from '../store/AppContext';
-import { fmtNum, fmtUsd } from '../lib/format';
-import { getSignerForChain } from '../lib/signer';
-import { recordBroadcastTx } from '../lib/localHistory';
-import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../lib/activityAlerts';
-import { getChain } from '../lib/chains';
-import { getProvider } from '../lib/balances';
+import { COLORS } from '../../theme';
+import { useApp } from '../../store/AppContext';
+import { fmtNum, fmtUsd } from '../../lib/format';
+import { getSignerForChain } from '../../lib/signer';
+import { recordBroadcastTx } from '../../lib/localHistory';
+import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../../lib/activityAlerts';
+import { getChain, getChainDisplayName } from '../../lib/chains';
+import { getProvider } from '../../lib/balances';
 import {
   applyBridgeFee,
   approveUsdcIfNeeded,
@@ -46,20 +47,45 @@ import {
   type Attestation,
   type CctpChain,
   type FastFeeInfo,
-} from '../lib/cctp';
-import { BottomSheet, Btn, Card, EmptyState, ScreenHeader } from '../components/ui';
-import { BottomNav } from '../components/AppShell';
+} from '../../lib/cctp';
+import { BottomSheet, Btn, Card, EmptyState } from '../../components/ui';
+import { AppHeader } from '../../components/AppShell';
+import { TokenLogo } from '../../components/TokenLogo';
 import {
   SignTransactionModal,
   type SignTxRequest,
   type SignTxResult,
-} from '../components/SignTransactionModal';
+} from '../../components/SignTransactionModal';
 
 type Phase = 'form' | 'waiting' | 'ready' | 'done';
 type Speed = 'standard' | 'fast';
 
 function shortHash(hash: string): string {
   return hash.length > 16 ? `${hash.slice(0, 10)}…${hash.slice(-6)}` : hash;
+}
+
+/** Stacked chain + USDC logos, DexScreener-style: the chain's native
+ *  asset logo big, the USDC logo as a small badge overlaid at the
+ *  bottom-right corner. Both sides of the bridge show the same stack,
+ *  so each side reads as "USDC on <chain>" at a glance. The chain
+ *  logo resolves through TokenLogo (address '' = native asset) and the
+ *  USDC logo through the chain's native USDC contract. */
+function BridgeChainLogos({ chain, size = 44 }: { chain: CctpChain; size?: number }) {
+  const badgeSize = Math.round(size * 0.45);
+  return (
+    <View style={[styles.logoStack, { width: size, height: size }]} testID={`bridge-logos-${chain.id}`}>
+      <TokenLogo
+        chainId={chain.id}
+        address=""
+        symbol={getChain(chain.id).nativeSymbol}
+        size={size}
+        fallbackTone="light"
+      />
+      <View style={[styles.logoBadge, { width: badgeSize, height: badgeSize, borderRadius: badgeSize / 2 }]}>
+        <TokenLogo chainId={chain.id} address={chain.usdcAddress} symbol="USDC" size={badgeSize - 4} fallbackTone="light" />
+      </View>
+    </View>
+  );
 }
 
 export default function Bridge() {
@@ -295,12 +321,16 @@ export default function Bridge() {
       title: 'Confirm Bridge',
       actionLabel: 'Sign & Send USDC',
       fromAddress: address,
-      toAddress: CCTP_V2_ADDRESSES.tokenMessenger,
-      toLabel: 'USDC bridge',
       network: source.name,
       rows: [
         { label: 'You send', value: `${fmtNum(amt, 2)} USDC · ${source.name}` },
         { label: 'You receive', value: `${fmtNum(receiveHuman ?? 0, 2)} USDC · ${dest.name}` },
+        {
+          label: `Network fee on ${source.name} (est.)`,
+          value: burnGas !== null ? `${fmtNum(parseFloat(burnGas.feeNative), 6)} ${burnGas.symbol}` : 'Estimated at signing',
+        },
+      ],
+      details: [
         ...(bridgeFee.feeBps > 0
           ? [
               {
@@ -317,11 +347,7 @@ export default function Bridge() {
               : 'Standard · free',
         },
         {
-          label: `Gas on ${source.name} (est.)`,
-          value: burnGas !== null ? `${fmtNum(parseFloat(burnGas.feeNative), 6)} ${burnGas.symbol}` : 'Estimated at signing',
-        },
-        {
-          label: `Gas on ${dest.name}`,
+          label: `Network fee on ${dest.name}`,
           value: 'Paid when you collect — estimated then',
         },
         { label: 'Recipient', value: 'Your own address' },
@@ -408,15 +434,15 @@ export default function Bridge() {
       title: 'Collect USDC',
       actionLabel: 'Sign & Collect USDC',
       fromAddress: address,
-      toAddress: CCTP_V2_ADDRESSES.messageTransmitter,
-      toLabel: 'USDC bridge',
       network: dest.name,
       rows: [
         { label: 'You receive', value: `${fmtNum(receiveHuman, 2)} USDC · ${dest.name}` },
         {
-          label: `Gas on ${dest.name} (est.)`,
+          label: `Network fee on ${dest.name} (est.)`,
           value: mintGas !== null ? `${fmtNum(parseFloat(mintGas.feeNative), 6)} ${mintGas.symbol}` : 'Estimated at signing',
         },
+      ],
+      details: [
         { label: 'Step 1 transaction', value: shortHash(burnHash ?? '') },
         { label: 'Recipient', value: 'Your own address' },
       ],
@@ -434,6 +460,22 @@ export default function Bridge() {
   async function onMintSigned(res: SignTxResult) {
     if (!dest || receiveHuman === null) return;
     setMintHash(res.hash);
+    // Record the collect leg in the local ledger (type 'bridge') so
+    // it survives a refresh — until now only the in-memory row above
+    // existed, and the next History refresh wiped it.
+    await recordBroadcastTx({
+      hash: res.hash,
+      chain: dest.id,
+      wallet: address,
+      type: 'bridge',
+      tokenSymbol: 'USDC',
+      tokenAddress: dest.usdcAddress,
+      amount: String(receiveHuman),
+      amountRaw: receiveRaw?.toString() ?? '0',
+      from: CCTP_V2_ADDRESSES.messageTransmitter,
+      to: address,
+      timestamp: Date.now(),
+    });
     // The USDC has arrived on the destination — alert once, keyed on
     // the burn hash (the mint has its own hash, the bridge is one).
     void fireActivityAlert(
@@ -473,21 +515,29 @@ export default function Bridge() {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.inner, { paddingTop: 12 + insets.top, paddingBottom: 32 + insets.bottom }]}
       >
-        <ScreenHeader title="Bridge USDC" sub="Move USDC between chains" onBack={() => router.back()} />
+        <AppHeader />
+        <View style={styles.head}>
+          <Text style={styles.title}>Bridge USDC</Text>
+          <Text style={styles.sub}>Move USDC between chains</Text>
+        </View>
 
         {chains.length < 2 ? (
           <EmptyState
             title="Bridging is not available right now"
             body="USDC bridging needs at least two supported chains. Only Arc, Ethereum, Base, Polygon and Plasma can send or receive USDC — BNB cannot, because it has no USDC to bridge."
-            actionLabel="Back to Swap"
-            onAction={() => router.back()}
+            actionLabel="Back to Home"
+            onAction={() => router.push('/(tabs)')}
           />
         ) : (
           <>
             <Card style={styles.card}>
               <Text style={styles.cardLabel}>From</Text>
               <Pressable style={styles.chainBtn} onPress={() => setPickerSide('source')}>
-                <Text style={styles.chainName}>{source?.name ?? '—'}</Text>
+                {source ? <BridgeChainLogos chain={source} /> : null}
+                <View style={styles.chainNameWrap}>
+                  <Text style={styles.chainName}>{source ? getChainDisplayName(source, availableChains) : '—'}</Text>
+                  <Text style={styles.chainSub}>Native USDC</Text>
+                </View>
                 <ChevronDown size={16} color={COLORS.textMuted} />
               </Pressable>
               <Text style={styles.bal}>
@@ -530,7 +580,11 @@ export default function Bridge() {
             <Card style={styles.card}>
               <Text style={styles.cardLabel}>To</Text>
               <Pressable style={styles.chainBtn} onPress={() => setPickerSide('dest')}>
-                <Text style={styles.chainName}>{dest?.name ?? '—'}</Text>
+                {dest ? <BridgeChainLogos chain={dest} /> : null}
+                <View style={styles.chainNameWrap}>
+                  <Text style={styles.chainName}>{dest ? getChainDisplayName(dest, availableChains) : '—'}</Text>
+                  <Text style={styles.chainSub}>Native USDC</Text>
+                </View>
                 <ChevronDown size={16} color={COLORS.textMuted} />
               </Pressable>
               <Text style={styles.bal}>
@@ -655,7 +709,7 @@ export default function Bridge() {
                   recorded in History.
                 </Text>
                 <View style={styles.spacer} />
-                <Btn label="Done" onPress={() => router.back()} />
+                <Btn label="Done" onPress={() => router.push('/(tabs)')} />
               </Card>
             ) : null}
           </>
@@ -672,8 +726,9 @@ export default function Bridge() {
                   if (!disabled) pickChain(c.id);
                 }}
               >
+                <BridgeChainLogos chain={c} size={36} />
                 <View style={styles.pickMid}>
-                  <Text style={styles.pickName}>{c.name}</Text>
+                  <Text style={styles.pickName}>{getChainDisplayName(c, availableChains)}</Text>
                   <Text style={styles.pickSub}>Native USDC</Text>
                 </View>
               </Pressable>
@@ -698,7 +753,6 @@ export default function Bridge() {
           onSigned={(res) => void onMintSigned(res)}
         />
       </ScrollView>
-      <BottomNav />
     </KeyboardAvoidingView>
   );
 }
@@ -718,8 +772,21 @@ const styles = StyleSheet.create({
   bal: { color: COLORS.textMuted, fontSize: 12, marginTop: 8 },
   card: { marginTop: 12, padding: 12 },
   cardLabel: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
-  chainBtn: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 8 },
+  chainBtn: { alignItems: 'center', flexDirection: 'row', gap: 10, marginTop: 8 },
   chainName: { color: COLORS.text, fontSize: 16, fontWeight: '800' },
+  chainNameWrap: { flex: 1, minWidth: 0 },
+  chainSub: { color: COLORS.textMuted, fontSize: 11, marginTop: 1 },
+  logoStack: { position: 'relative' },
+  logoBadge: {
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderColor: '#fff',
+    borderWidth: 2,
+    bottom: -2,
+    justifyContent: 'center',
+    position: 'absolute',
+    right: -2,
+  },
   flipBtn: {
     alignItems: 'center',
     backgroundColor: COLORS.bg,
@@ -731,7 +798,10 @@ const styles = StyleSheet.create({
     width: 36,
   },
   flipWrap: { alignItems: 'center', marginVertical: -8, zIndex: 1 },
-  formError: { color: COLORS.red, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
+  formError: { color: COLORS.text, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
+  head: { alignItems: 'center', marginTop: 4 },
+  title: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  sub: { color: COLORS.textMuted, fontSize: 12, marginTop: 2 },
   hint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 8 },
   inner: { padding: 12 },
   maxBtn: { backgroundColor: COLORS.navy, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },

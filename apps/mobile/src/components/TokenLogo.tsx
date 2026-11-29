@@ -1,6 +1,9 @@
 /** TokenLogo — real token logo in a circle, letter fallback only while
- *  loading or when no source has a logo. Same 44px navy circle as the v1
- *  letter avatar, so rows keep their exact layout.
+ *  loading or when no source has a logo (or a plain neutral circle when
+ *  the caller passes fallback="plain", e.g. the Swap selectors — a
+ *  letter there would read like a logo that is not there). Same 44px
+ *  navy circle as the v1 letter avatar, so rows keep their exact
+ *  layout.
  *
  *  Resolution goes through lib/tokenLogos, with the Stelix sources first:
  *  the token registry logo (admin-verified, uploaded as a file from the
@@ -30,6 +33,14 @@ export interface TokenLogoProps {
   /** Letter-fallback tone: 'navy' (white letter, My Assets) or 'light'
    *  (dark letter on muted bg, Discover / Swap pickers). Default navy. */
   fallbackTone?: 'navy' | 'light';
+  /**
+   * What shows when no logo can be resolved (or the image fails to
+   * load). 'letter' (default) is the v1 letter avatar. 'plain' is a
+   * bare neutral circle — no text, no broken image — for compact
+   * surfaces like the Swap selectors, where a letter reads like a
+   * logo that is not there.
+   */
+  fallback?: 'letter' | 'plain';
 }
 
 export function useTokenLogo(
@@ -106,7 +117,7 @@ export function useTokenLogo(
   return { uri, loading };
 }
 
-export function TokenLogo({ chainId, address, symbol, size = 44, logoUrl, fallbackTone = 'navy' }: TokenLogoProps) {
+export function TokenLogo({ chainId, address, symbol, size = 44, logoUrl, fallbackTone = 'navy', fallback = 'letter' }: TokenLogoProps) {
   const { uri } = useTokenLogo(chainId, address, logoUrl);
   const [failed, setFailed] = useState(false);
 
@@ -126,6 +137,20 @@ export function TokenLogo({ chainId, address, symbol, size = 44, logoUrl, fallba
         style={[styles.image, { width: size, height: size, borderRadius: size / 2 }]}
         onError={() => setFailed(true)}
         accessibilityLabel={`${symbol} logo`}
+      />
+    );
+  }
+  // Plain fallback: a bare neutral circle — never a broken image and
+  // never a letter standing in for a logo that does not exist.
+  if (fallback === 'plain') {
+    return (
+      <View
+        style={[
+          styles.fallback,
+          styles.fallbackLight,
+          { width: size, height: size, borderRadius: size / 2 },
+        ]}
+        accessibilityLabel={`${symbol} logo unavailable`}
       />
     );
   }

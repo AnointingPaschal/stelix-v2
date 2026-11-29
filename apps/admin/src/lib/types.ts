@@ -86,4 +86,8 @@ export interface LaunchRow {
   createdAt: string
 }
 export interface LaunchContributionRow { id: number; launchId: number; contributor: string; amount: string; txHash: string | null; createdAt: string }
+/** History + Discover source settings. The four field names are
+ *  contractual — the wallet reads them by name from GET /api/sync, so
+ *  never rename them. See src/lib/historySettings.ts. */
+export type { HistoryMode, HistorySettings } from './historySettings'
 export const SOLC_PINNED = '0.8.24'

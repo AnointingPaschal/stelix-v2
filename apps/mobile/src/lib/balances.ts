@@ -538,6 +538,171 @@ export interface BalancesResult {
   updatedAt: number;
 }
 
+/** Drop auto-discovered rows whose on-chain balance has fallen to zero
+ *  (burned, or sold out entirely). A discovered row is a holding the
+ *  wallet once had — it was persisted when discovery saw balance > 0 —
+ *  so once the balance reads 0 there is nothing left to show, and the
+ *  row must vanish from My Assets on this refresh. Everything else
+ *  keeps its existing rule: the native asset, registry rows and the
+ *  pinned default stablecoins (USDT / USDC) still show at $0.00 by
+ *  design, and a token the user imported by hand stays listed at zero
+ *  until they remove it. A row whose balance could not be read is
+ *  never dropped — only a confirmed zero is. Pure, unit-tested.
+ *  Returns the rows to keep and the rows dropped (the dropped rows
+ *  are what the caller prunes from the persisted imported list). */
+export function dropZeroBalanceDiscoveredRows(
+  tokens: TokenBalance[],
+  imported: ImportedToken[],
+): { kept: TokenBalance[]; dropped: TokenBalance[] } {
+  const discovered = new Set(
+    imported
+      .filter((t) => t.discovered === true)
+      .map((t) => `${t.chainId}:${t.address.toLowerCase()}`),
+  );
+  const kept: TokenBalance[] = [];
+  const dropped: TokenBalance[] = [];
+  for (const t of tokens) {
+    if (
+      t.address &&
+      t.balanceRaw === '0' &&
+      discovered.has(`${t.chainId}:${t.address.toLowerCase()}`)
+    ) {
+      dropped.push(t);
+    } else {
+      kept.push(t);
+    }
+  }
+  return { kept, dropped };
+}
+
+/** Remove zero-balance auto-discovered rows from a persisted
+ *  imported-token list, so a burned / sold-out token cannot come back
+ *  on the next load. Only `discovered: true` rows at one of the given
+ *  addresses are removed — user-imported rows at the same address
+ *  (impossible in practice: one address is one row) and every other
+ *  row are untouched. Returns the same list reference when nothing
+ *  is pruned. Pure, unit-tested. */
+export function pruneZeroBalanceDiscoveredImports(
+  imported: ImportedToken[],
+  zeroed: { chainId: string; address: string }[],
+): ImportedToken[] {
+  if (zeroed.length === 0) return imported;
+  const zeroedKeys = new Set(zeroed.map((z) => `${z.chainId}:${z.address.toLowerCase()}`));
+  const pruned = imported.filter(
+    (t) => !(t.discovered === true && zeroedKeys.has(`${t.chainId}:${t.address.toLowerCase()}`)),
+  );
+  return pruned.length === imported.length ? imported : pruned;
+}
+
+/** Key for the per-wallet+chain last-known asset cache (see
+ *  AppContext): one entry per wallet address + chain, so switching
+ *  chains shows that chain's cached rows instead of another chain's.
+ *  The wallet address is lowercased — the same wallet must hit the
+ *  same key however its address was cased when stored. */
+export function balanceCacheKey(walletAddress: string, chainId: string): string {
+  return `${walletAddress.toLowerCase()}:${chainId}`;
+}
+
+/** True when a fetched asset list belongs entirely to the given
+ *  chain — every row carries its own chainId, so a list fetched for
+ *  one chain can never be mistaken for another's. The cache-write
+ *  guard in AppContext uses this: on a chain switch the token state
+ *  still holds the previous chain's rows for one render, and caching
+ *  those under the new chain's key would poison the new chain's
+ *  cache with the old chain's assets. Pure, unit-tested. */
+export function rowsBelongToChain(tokens: TokenBalance[], chainId: string): boolean {
+  return tokens.length > 0 && tokens.every((t) => t.chainId === chainId);
+}
+
+/** Rows to show the instant a chain is picked: the cached rows for
+ *  that chain when they exist and belong to it, otherwise null — the
+ *  caller then shows an empty list, never another chain's rows.
+ *  Pure, unit-tested. setChain calls this BEFORE any network read,
+ *  so cached rows render before the live refresh resolves. */
+export function instantTokensForChain(
+  cached: TokenBalance[] | undefined,
+  chainId: string,
+): TokenBalance[] | null {
+  if (!cached || cached.length === 0) return null;
+  return rowsBelongToChain(cached, chainId) ? cached : null;
+}
+
+/** Drop rows for the given addresses from a cached / listed set
+ *  (case-insensitive, this chain's rows only — the caller passes one
+ *  chain's list). The explicit cache invalidation for a token whose
+ *  on-chain balance dropped to 0: once the live refresh drops the
+ *  burned token, the stale cached copy is pruned the same way so a
+ *  later chain switch cannot resurrect it from the cache. Returns
+ *  the same list reference when nothing is dropped. Pure,
+ *  unit-tested. */
+export function dropTokensFromBalances(
+  tokens: TokenBalance[],
+  addresses: string[],
+): TokenBalance[] {
+  if (addresses.length === 0) return tokens;
+  const drop = new Set(addresses.map((a) => a.toLowerCase()));
+  const kept = tokens.filter((t) => !t.address || !drop.has(t.address.toLowerCase()));
+  return kept.length === tokens.length ? tokens : kept;
+}
+
+// ---------------------------------------------------------------------------
+// Persisted last-known assets — the in-memory cache (AppContext
+// balancesCacheRef) dies with the app, so the first chain switch of
+// a fresh launch had no cached rows and waited on the full live
+// refresh. Persisting each wallet+chain's last-known list means a
+// chain visited before shows instantly even after a restart, while
+// the live refresh still runs in the background. Balances are not
+// secrets — the kv store already holds the imported-token list.
+// A persisted entry is only trusted when every row belongs to its
+// chain; anything else (corrupt JSON, wrong chain, old version) is
+// ignored and the chain loads live instead.
+// ---------------------------------------------------------------------------
+
+const BALANCE_CACHE_KEY_PREFIX = 'stelix_balance_cache_v1';
+
+export function persistedBalanceCacheKey(walletAddress: string, chainId: string): string {
+  return `${BALANCE_CACHE_KEY_PREFIX}:${walletAddress.toLowerCase()}:${chainId}`;
+}
+
+/** Persist one wallet+chain's last-known assets. No-op (never
+ *  throws) when the rows do not belong to the chain — a wrong-chain
+ *  write must never poison the persisted cache. */
+export async function saveBalanceCache(
+  walletAddress: string,
+  chainId: string,
+  tokens: TokenBalance[],
+): Promise<void> {
+  if (!rowsBelongToChain(tokens, chainId)) return;
+  try {
+    await kvSet(
+      persistedBalanceCacheKey(walletAddress, chainId),
+      JSON.stringify({ version: 1, chainId, savedAt: Date.now(), tokens }),
+    );
+  } catch {
+    // Best-effort: the in-memory cache still serves this session.
+  }
+}
+
+/** Load one wallet+chain's persisted last-known assets, or null when
+ *  nothing was saved, the entry is corrupt / from an old version, or
+ *  any row belongs to another chain. Never throws. */
+export async function loadBalanceCache(
+  walletAddress: string,
+  chainId: string,
+): Promise<TokenBalance[] | null> {
+  try {
+    const raw = await kvGet(persistedBalanceCacheKey(walletAddress, chainId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const entry = parsed as { version?: unknown; chainId?: unknown; tokens?: unknown } | null;
+    if (entry?.version !== 1 || entry?.chainId !== chainId || !Array.isArray(entry?.tokens)) return null;
+    const tokens = entry.tokens as TokenBalance[];
+    return rowsBelongToChain(tokens, chainId) ? tokens : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The token rows actually listed on Home: spam hidden unless the user
  *  opted to show it. The "Assets N tokens" header count must equal this
  *  list's length — counting by balance (balance > 0) undercounts, because
@@ -708,6 +873,17 @@ export async function removeImportedToken(chainId: string, address: string, owne
   );
   await saveImportedTokens(next, ownerAddress);
   return next;
+}
+
+/** Delete one wallet's whole imported-token list (used when that
+ *  wallet is removed from this device). Other wallets' lists are
+ *  untouched. Never throws. */
+export async function clearImportedTokensForWallet(ownerAddress: string): Promise<void> {
+  try {
+    await kvDelete(importedTokensKey(ownerAddress));
+  } catch {
+    // Best-effort: a stale list is harmless, the wallet itself is gone.
+  }
 }
 
 /** Resolve an ERC-20's symbol/name/decimals from chain (used when adding a token by address).
@@ -985,10 +1161,25 @@ export async function fetchBalances(
       }
     }),
   );
-  const tokens = sortMyAssets(
-    [native, ...erc20.filter((t): t is TokenBalance => t !== null)],
-    chain,
-  );
+  // A discovered holding burned / sold to zero drops out of My Assets
+  // here — and is pruned from the persisted imported list, so it
+  // cannot come back on the next load. (Registry rows, pinned stables
+  // and hand-imported tokens keep showing at $0.00 — see
+  // dropZeroBalanceDiscoveredRows.) The prune re-reads the persisted
+  // list instead of reusing rawImported: newly discovered rows were
+  // saved to disk above, after rawImported was read.
+  const erc20Live = erc20.filter((t): t is TokenBalance => t !== null);
+  const { kept: keptErc20, dropped: droppedErc20 } = dropZeroBalanceDiscoveredRows(erc20Live, importedList);
+  if (droppedErc20.length > 0) {
+    try {
+      const persisted = await loadImportedTokens(address);
+      const pruned = pruneZeroBalanceDiscoveredImports(persisted, droppedErc20);
+      if (pruned.length !== persisted.length) await saveImportedTokens(pruned, address);
+    } catch {
+      // Best-effort: the rows are still hidden from this load.
+    }
+  }
+  const tokens = sortMyAssets([native, ...keptErc20], chain);
 
   // Prices: DexScreener per ERC-20, CoinGecko for majors (native + stables).
   // The DexScreener reads run in parallel: a sequential loop made the

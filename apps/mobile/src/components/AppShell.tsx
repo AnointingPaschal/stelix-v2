@@ -13,7 +13,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, usePathname } from 'expo-router';
 import {
-  ArrowLeftRight,
+  ArrowDownUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -31,6 +31,7 @@ import { useApp } from '../store/AppContext';
 import { getChainDisplayName } from '../lib/chains';
 import { shortAddress } from '../lib/format';
 import { BottomSheet, NetworkSheet } from './ui';
+import { TokenLogo } from './TokenLogo';
 
 /** Wallet pill + chain pill. With showBack, a back chevron sits at the
  *  left (stack screens) — the screen's own back button is removed so
@@ -64,7 +65,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
         <Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>
-          <View style={styles.netDot} />
+          <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
           <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(chain, availableChains)}</Text>
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
@@ -143,7 +144,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
 
 const TABS = [
   { label: 'Home', route: '/(tabs)', icon: Home },
-  { label: 'Swap', route: '/(tabs)/swap', icon: ArrowLeftRight },
+  { label: 'Bridge', route: '/(tabs)/bridge', icon: ArrowDownUp },
   { label: 'Discover', route: '/(tabs)/discover', icon: Compass },
   { label: 'History', route: '/(tabs)/history', icon: History },
   { label: 'Settings', route: '/(tabs)/settings', icon: SettingsIcon },
@@ -155,7 +156,7 @@ const TABS = [
 export function BottomNav() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
-  // usePathname keeps the group segment ("/(tabs)/swap"); strip it so
+  // usePathname keeps the group segment ("/(tabs)/bridge"); strip it so
   // the match works whatever form the router reports.
   const norm = pathname.replace(/\/\([^)]+\)/g, '') || '/';
 
@@ -214,7 +215,6 @@ const styles = StyleSheet.create({
   },
   navLabel: { fontSize: 11, fontWeight: '700', marginTop: 2 },
   navTab: { alignItems: 'center', flex: 1, justifyContent: 'center' },
-  netDot: { backgroundColor: COLORS.mint, borderRadius: 999, height: 8, width: 8 },
   netPill: {
     alignItems: 'center',
     borderColor: COLORS.border,

@@ -1,49 +1,47 @@
 /**
- * SignTransactionModal — the ONE place any on-chain activity is signed.
+ * SignTransactionModal — the ONE place any on-chain activity is
+ * confirmed and signed.
  *
  * Used by Send, Swap, Create Lock, Claim Matured, Claim Triggered Stage,
- * Request Break and Execute Break. No screen in the wallet has an inline
- * "Session password (to sign)" field any more: the user fills the action
- * on the page, taps Review/Confirm, and this bottom sheet opens.
+ * Request Break, Execute Break, Bridge and Add Liquidity. No screen in
+ * the wallet has an inline "Session password (to sign)" field any more:
+ * the user fills the action on the page, taps Review/Confirm, and this
+ * bottom sheet opens.
  *
  * Flow:
- *   1. Review — full confirmation ONLY: action, from address, to
- *      (recipient or contract), token + amount, live USD value, network
- *      + fee, slippage / min-receive where relevant, and a warning when
- *      anything is unusual. No auth UI here — just Cancel and the action
- *      button (e.g. "Sign & Send").
- *   2. Auth, on tapping the action button — if biometrics are enabled in
- *      Settings and the device has enrolled biometrics, the password
- *      stored behind the biometric gate is read straight from the OS
- *      keychain (see lib/wallet.ts save/readBiometricSessionPassword).
- *      That SecureStore read itself prompts for the fingerprint — it IS
- *      the scanner, so there is exactly ONE biometric prompt and no
- *      separate authenticateAsync() call before it
- *      (the two used to run back-to-back). If no password is stored yet
- *      (the keychain copy only exists after one successful password
- *      sign), or biometrics fail / are cancelled, the password field is
- *      revealed inline instead — never a dead-end "Biometrics
- *      unavailable" error. Signing with the typed password saves it
- *      behind biometrics, so the next signing can use the scanner. When
- *      biometrics are off, the password field is revealed directly.
- *   3. Sign & Send — the transaction is signed and sent; the modal shows
- *      sending, then success with the tx hash + explorer link, or a clear
- *      error. A wrong password sends nothing and shows an inline error.
- *      Closing the modal cancels — nothing is sent.
+ *   1. Review — confirmation ONLY: action, from address, network, and
+ *      the essential rows (what you pay / receive, value, network
+ *      fee). The rest lives behind a "Details" expander, collapsed by
+ *      default. No auth UI here — just Cancel and the action button
+ *      (e.g. "Sign & Send"). No contract address is ever shown: the
+ *      "To" line only appears for a real recipient (a Send); swaps,
+ *      locks, claims, breaks, bridges and liquidity all hide it.
+ *   2. Auth, on tapping the action button — a SEPARATE modal
+ *      (components/AuthModal.tsx) opens: fingerprint / face first
+ *      when biometrics are enabled, otherwise the password field. The
+ *      confirm modal holds no password field and no signing error.
+ *   3. Sign & Send — the transaction is signed and sent; the modal
+ *      shows sending, then success with the tx hash + explorer link.
+ *      A failed sign reopens the auth modal with one plain, non-red
+ *      message and a retry — never the raw error, never a red
+ *      failure banner in this modal. Recording the tx in History /
+ *      refreshing balances after the send is best-effort: the money
+ *      already moved, so a failure there can never masquerade as a
+ *      failed signing. Closing the modal cancels — nothing is sent.
  *
  * The modal never shows the seed phrase or private key, and the password
- * is never stored (except the optional biometric-gated copy in the OS
- * keychain, see lib/wallet.ts), logged, or left in a page field — it is
- * cleared from state on close and on success.
+ * is never stored (except the optional keychain copy, see lib/wallet.ts),
+ * logged, or left in a page field — it is cleared from state on close
+ * and on success.
  */
 import { useEffect, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import * as LocalAuthentication from 'expo-local-authentication';
-import { AlertTriangle, CheckCircle2, ExternalLink } from 'lucide-react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { BottomSheet, Btn } from './ui';
-import { isWrongPasswordError, shortAddr, validateSignPassword } from '../lib/signing';
-import { readBiometricSessionPassword, saveBiometricSessionPassword } from '../lib/wallet';
+import { AuthModal } from './AuthModal';
+import { classifySignError, shortAddr, validateSignPassword } from '../lib/signing';
+import { saveBiometricSessionPassword } from '../lib/wallet';
 import { useAppOptional } from '../store/AppContext';
 
 export interface SignTxRow {
@@ -58,13 +56,22 @@ export interface SignTxRequest {
   /** e.g. 'Sign & Send Swap'. */
   actionLabel: string;
   fromAddress: string;
-  /** Recipient address or contract address. */
-  toAddress: string;
-  /** What the To address is, e.g. 'Recipient' / 'PancakeSwap'. */
-  toLabel: string;
+  /**
+   * Recipient address — ONLY for a real recipient (a Send). Omitted
+   * for swaps, locks, claims, breaks, bridges and liquidity, whose
+   * "to" is a contract the user must never be shown.
+   */
+  toAddress?: string;
+  /** What the To address is, e.g. 'Recipient'. */
+  toLabel?: string;
   /** e.g. 'BNB Chain'. */
   network: string;
+  /** Essential rows, always visible: what you pay / receive, value,
+   *  network fee. Everything else goes in `details`. */
   rows: SignTxRow[];
+  /** The rest, behind a "Details" expander (collapsed by default):
+   *  rate, minimum received, price impact, slippage, route, … */
+  details?: SignTxRow[];
   warning?: string | null;
   /** Explorer base, e.g. 'https://bscscan.com' — tx link is base + /tx/<hash>. */
   explorerBase: string;
@@ -83,11 +90,13 @@ interface SignTransactionModalProps {
   /** Settings → Biometric Auth toggle. */
   biometricsEnabled: boolean;
   onClose: () => void;
-  /** Sign + send with the password the user typed (or released by
-   *  biometrics). Must throw on a wrong password / failed send. */
+  /** Sign + send with the password the user proved in the auth modal.
+   *  Must throw on a wrong password / failed send. */
   onSign: (password: string) => Promise<SignTxResult>;
   /** Called after a successful send so the caller can record the tx in
-   *  History / update locks / refresh balances before success is shown. */
+   *  History / update locks / refresh balances before success is shown.
+   *  Best-effort: a failure here never turns a sent tx into a
+   *  "signing failed" (see signWith). */
   onSigned: (result: SignTxResult) => void | Promise<void>;
   /** Maintenance override (tests / callers outside the provider). When
    *  omitted, the modal reads maintenance from AppContext. */
@@ -108,19 +117,18 @@ export function SignTransactionModal({
   maintenanceMessage: maintenanceMessageProp,
 }: SignTransactionModalProps) {
   const [phase, setPhase] = useState<Phase>('review');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
   const [result, setResult] = useState<SignTxResult | null>(null);
-  const [biometricsAvailable, setBiometricsAvailable] = useState(false);
-  const [bioBusy, setBioBusy] = useState(false);
-  // The password field stays hidden until the user taps the action
-  // button — the review phase shows the transaction summary only.
-  const [authVisible, setAuthVisible] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  // Auth lives in its own modal (AuthModal). This modal holds no
+  // password field and no signing error — a failed sign reopens the
+  // auth modal with the plain error and a retry.
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Maintenance Mode: the ONE signing gate in the wallet. While the admin
-  // has maintenance on, no transaction may be signed — the password form
-  // and the Sign button are replaced by the admin's message. Props win
-  // when given (tests); otherwise the live value from AppContext.
+  // has maintenance on, no transaction may be signed — the Sign button
+  // is replaced by the admin's message. Props win when given (tests);
+  // otherwise the live value from AppContext.
   const appCtx = useAppOptional();
   const signingBlocked = signingBlockedProp ?? appCtx?.signingBlocked ?? false;
   const maintenanceMessage = maintenanceMessageProp ?? appCtx?.maintenance.message ?? '';
@@ -140,34 +148,17 @@ export function SignTransactionModal({
   useEffect(() => {
     if (visible) {
       setPhase('review');
-      setPassword('');
-      setError('');
       setResult(null);
-      setBioBusy(false);
-      setAuthVisible(false);
-      if (biometricsEnabled) {
-        void (async () => {
-          try {
-            const [hw, enrolled] = await Promise.all([
-              LocalAuthentication.hasHardwareAsync(),
-              LocalAuthentication.isEnrolledAsync(),
-            ]);
-            setBiometricsAvailable(hw && enrolled);
-          } catch {
-            setBiometricsAvailable(false);
-          }
-        })();
-      } else {
-        setBiometricsAvailable(false);
-      }
+      setDetailsOpen(false);
+      setAuthOpen(false);
+      setAuthError(null);
     }
-  }, [visible, biometricsEnabled]);
+  }, [visible]);
 
   function close() {
     if (phase === 'signing') return; // never dismiss mid-send
-    setPassword('');
-    setError('');
-    setAuthVisible(false);
+    setAuthOpen(false);
+    setAuthError(null);
     onClose();
   }
 
@@ -176,186 +167,172 @@ export function SignTransactionModal({
     // Defence in depth: even if a caller opened the modal while
     // maintenance was off and it switched on mid-review, signing refuses.
     if (signingBlocked) {
-      setError('Maintenance is on — signing is paused. Nothing was sent.');
+      setAuthError('Maintenance is on — signing is paused. Nothing was sent.');
+      setAuthOpen(true);
       return;
     }
     const validation = validateSignPassword(passwordValue);
     if (validation) {
-      setError(validation);
+      setAuthError(validation);
+      setAuthOpen(true);
       return;
     }
-    setError('');
+    setAuthOpen(false);
+    setAuthError(null);
     setPhase('signing');
     try {
       const res = await onSign(passwordValue);
-      await onSigned(res);
-      // A typed-password sign stores the password behind the biometric
-      // gate, so the next signing can use the fingerprint scanner. A
-      // biometric sign skips this — the password is already stored, and
-      // re-saving it would prompt for biometrics a second time.
+      // Best-effort on purpose: the transaction was already broadcast
+      // and mined by now. A History write or balance refresh that
+      // throws here used to surface as a signing failure even though
+      // the money had moved. It must never do that again — the success
+      // screen is shown either way.
+      try {
+        await onSigned(res);
+      } catch {
+        // The tx is sent; History / balances catch up on next refresh.
+      }
+      // A typed-password sign stores the password silently, so the next
+      // signing can use the fingerprint scanner. A biometric sign skips
+      // this — the password is already stored. Silent on purpose: the
+      // user just passed the fingerprint check (or biometrics are off),
+      // so prompting again here would be a second scan after the money
+      // already moved.
       if (biometricsEnabled && !viaBiometrics) void saveBiometricSessionPassword(passwordValue);
-      setPassword('');
       setResult(res);
       setPhase('success');
     } catch (e) {
       setPhase('review');
-      // A stored password that no longer decrypts must still leave the
-      // user somewhere useful: reveal the password field so the error is
-      // visible and typing the password works.
-      if (viaBiometrics) setAuthVisible(true);
-      setError(
-        isWrongPasswordError(e)
-          ? 'Wrong password — nothing was sent. Try again.'
-          : 'Signing failed — nothing was sent.',
-      );
+      // Reopen the auth modal with one plain, non-red message and a
+      // retry — the confirm modal itself never shows a signing error.
+      // classifySignError never returns a raw error string or a
+      // contract address.
+      setAuthError(classifySignError(e));
+      setAuthOpen(true);
     }
   }
 
   /**
-   * The action button's one job: get the user authenticated, then sign.
-   * Biometrics (enabled in Settings + enrolled on the device) read the
-   * stored password straight from the OS keychain — that SecureStore
-   * read prompts for the fingerprint itself, so it is the single
-   * biometric prompt. A missing stored password, or a failed/cancelled
-   * scan, falls through to the password field — never a dead-end error.
+   * The action button's one job: open the separate auth modal. The
+   * fingerprint prompt / password field live there, not here.
    */
-  async function handleActionPress() {
-    if (!request || phase === 'signing' || bioBusy) return;
-    // Password field already revealed: the button signs with it.
-    if (authVisible) {
-      await signWith(password);
-      return;
-    }
-    if (biometricsEnabled && biometricsAvailable) {
-      setBioBusy(true);
-      try {
-        // Single prompt: readBiometricSessionPassword()'s SecureStore
-        // read (requireAuthentication) IS the fingerprint scanner — do
-        // NOT call authenticateAsync() first, or
-        // the user sees two OS fingerprint prompts back-to-back.
-        const stored = await readBiometricSessionPassword();
-        if (stored) {
-          await signWith(stored, true);
-          return;
-        }
-        // Nothing stored yet — the keychain copy only exists after one
-        // successful password sign — or the scan was cancelled/failed
-        // (read returns null): reveal the password field instead of a
-        // dead-end error.
-        setAuthVisible(true);
-      } finally {
-        setBioBusy(false);
-      }
-      return;
-    }
-    // Biometrics off or unavailable on this device: password field.
-    setAuthVisible(true);
+  function handleActionPress() {
+    if (!request || phase === 'signing') return;
+    setAuthError(null);
+    setAuthOpen(true);
   }
 
+  const details = request?.details ?? [];
+
   return (
-    <BottomSheet visible={visible} onClose={close} title={request?.title ?? 'Confirm Transaction'}>
-      {/* No inner ScrollView: BottomSheet scrolls tall content itself, so
-          the password field and buttons stay reachable on small phones. */}
-      <View>
-        {!request ? null : phase === 'success' && result ? (
-          <View style={styles.successWrap}>
-            <CheckCircle2 size={40} color={COLORS.mintDark} />
-            <Text style={styles.successTitle}>Transaction sent</Text>
-            <Text style={styles.successSub}>Recorded in History.</Text>
-            <Pressable
-              style={styles.explorerBtn}
-              onPress={() => void Linking.openURL(`${request.explorerBase}/tx/${result.hash}`)}
-            >
-              <ExternalLink size={14} color={COLORS.navy} />
-              <Text style={styles.explorerText}>View on explorer</Text>
-            </Pressable>
-            <Btn label="Done" onPress={close} style={styles.doneBtn} />
-          </View>
-        ) : (
-          <>
-            <View style={styles.addrCard}>
-              <AddrRow label="From" value={shortAddr(request.fromAddress, 8)} />
-              <AddrRow label={request.toLabel} value={shortAddr(request.toAddress, 8)} />
-              <AddrRow label="Network" value={request.network} />
+    <>
+      <BottomSheet visible={visible} onClose={close} title={request?.title ?? 'Confirm Transaction'}>
+        {/* No inner ScrollView: BottomSheet scrolls tall content itself, so
+            the buttons stay reachable on small phones. */}
+        <View>
+          {!request ? null : phase === 'success' && result ? (
+            <View style={styles.successWrap}>
+              <CheckCircle2 size={40} color={COLORS.mintDark} />
+              <Text style={styles.successTitle}>Transaction sent</Text>
+              <Text style={styles.successSub}>Recorded in History.</Text>
+              <Pressable
+                style={styles.explorerBtn}
+                onPress={() => void Linking.openURL(`${request.explorerBase}/tx/${result.hash}`)}
+              >
+                <ExternalLink size={14} color={COLORS.navy} />
+                <Text style={styles.explorerText}>View on explorer</Text>
+              </Pressable>
+              <Btn label="Done" onPress={close} style={styles.doneBtn} />
             </View>
-
-            {request.rows.map((r) => (
-              <View key={r.label} style={styles.row}>
-                <Text style={styles.rowLabel}>{r.label}</Text>
-                <Text style={[styles.rowValue, r.danger && styles.rowDanger]}>{r.value}</Text>
+          ) : (
+            <>
+              <View style={styles.addrCard}>
+                <AddrRow label="From" value={shortAddr(request.fromAddress, 8)} />
+                {request.toAddress ? (
+                  <AddrRow label={request.toLabel ?? 'To'} value={shortAddr(request.toAddress, 8)} />
+                ) : null}
+                <AddrRow label="Network" value={request.network} />
               </View>
-            ))}
 
-            {request.warning ? (
-              <View style={styles.warnBox}>
-                <AlertTriangle size={16} color="#B45309" />
-                <Text style={styles.warnText}>{request.warning}</Text>
-              </View>
-            ) : null}
+              {request.rows.map((r) => (
+                <View key={r.label} style={styles.row}>
+                  <Text style={styles.rowLabel}>{r.label}</Text>
+                  <Text style={[styles.rowValue, r.danger && styles.rowDanger]}>{r.value}</Text>
+                </View>
+              ))}
 
-            {signingBlocked ? (
-              <>
+              {details.length > 0 ? (
+                <>
+                  <Pressable
+                    style={styles.detailsToggle}
+                    onPress={() => setDetailsOpen((v) => !v)}
+                    accessibilityLabel={detailsOpen ? 'Hide details' : 'Show details'}
+                  >
+                    <Text style={styles.detailsToggleText}>Details</Text>
+                    <ChevronDown size={14} color={COLORS.textMuted} style={detailsOpen ? styles.detailsChevronOpen : undefined} />
+                  </Pressable>
+                  {detailsOpen
+                    ? details.map((r) => (
+                        <View key={r.label} style={styles.row}>
+                          <Text style={styles.rowLabel}>{r.label}</Text>
+                          <Text style={[styles.rowValue, r.danger && styles.rowDanger]}>{r.value}</Text>
+                        </View>
+                      ))
+                    : null}
+                </>
+              ) : null}
+
+              {request.warning ? (
                 <View style={styles.warnBox}>
                   <AlertTriangle size={16} color="#B45309" />
-                  <Text style={styles.warnText}>
-                    Maintenance is on — signing is paused. Nothing can be sent right now.
-                    {maintenanceMessage !== '' ? ` ${maintenanceMessage}` : ''}
-                  </Text>
+                  <Text style={styles.warnText}>{request.warning}</Text>
                 </View>
-                <View style={styles.actions}>
-                  <Btn label="Close" variant="ghost" onPress={close} style={styles.actionBtn} />
-                </View>
-              </>
-            ) : (
-              <>
-                {authVisible ? (
-                  <>
-                    {/* Keyboard avoidance lives in BottomSheet (KeyboardAvoidingView
-                        + sheet shrinks by keyboard height + ScrollView scrolls to
-                        the end on keyboard show), so this input and the Sign button
-                        below it stay above the keyboard. */}
-                    <TextInput
-                      style={styles.passwordInput}
-                      secureTextEntry
-                      placeholder="Session password"
-                      placeholderTextColor={COLORS.textMuted}
-                      value={password}
-                      onChangeText={(v) => {
-                        setPassword(v);
-                        if (error) setError('');
-                      }}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      returnKeyType="go"
-                      editable={phase !== 'signing'}
-                      onSubmitEditing={() => void signWith(password)}
-                    />
-                    {biometricsEnabled && biometricsAvailable ? (
-                      <Text style={styles.enrollNote}>
-                        Enter your password once to enable fingerprint signing
-                      </Text>
-                    ) : null}
-                  </>
-                ) : null}
-                {error ? <Text style={styles.error}>{error}</Text> : null}
+              ) : null}
 
+              {signingBlocked ? (
+                <>
+                  <View style={styles.warnBox}>
+                    <AlertTriangle size={16} color="#B45309" />
+                    <Text style={styles.warnText}>
+                      Maintenance is on — signing is paused. Nothing can be sent right now.
+                      {maintenanceMessage !== '' ? ` ${maintenanceMessage}` : ''}
+                    </Text>
+                  </View>
+                  <View style={styles.actions}>
+                    <Btn label="Close" variant="ghost" onPress={close} style={styles.actionBtn} />
+                  </View>
+                </>
+              ) : (
                 <View style={styles.actions}>
-                  <Btn label="Cancel" variant="ghost" onPress={close} disabled={phase === 'signing' || bioBusy} style={styles.actionBtn} />
+                  <Btn label="Cancel" variant="ghost" onPress={close} disabled={phase === 'signing'} style={styles.actionBtn} />
                   <Btn
-                    label={bioBusy ? 'Waiting for biometrics…' : phase === 'signing' ? 'Signing…' : request.actionLabel}
+                    label={phase === 'signing' ? 'Signing…' : request.actionLabel}
                     variant="primary"
-                    onPress={() => void handleActionPress()}
-                    disabled={phase === 'signing' || bioBusy}
+                    onPress={handleActionPress}
+                    disabled={phase === 'signing'}
                     loading={phase === 'signing'}
                     style={styles.actionBtn}
                   />
                 </View>
-              </>
-            )}
-          </>
-        )}
-      </View>
-    </BottomSheet>
+              )}
+            </>
+          )}
+        </View>
+      </BottomSheet>
+
+      <AuthModal
+        visible={authOpen}
+        biometricsEnabled={biometricsEnabled}
+        actionLabel={request?.actionLabel ?? 'Sign & Send'}
+        error={authError}
+        onCancel={() => {
+          if (phase === 'signing') return; // never dismiss mid-send
+          setAuthOpen(false);
+          setAuthError(null);
+        }}
+        onAuthenticated={(password, viaBiometrics) => void signWith(password, viaBiometrics)}
+      />
+    </>
   );
 }
 
@@ -380,20 +357,12 @@ const styles = StyleSheet.create({
   addrLabel: { color: COLORS.textMuted, fontSize: 12 },
   addrRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 },
   addrValue: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
+  detailsChevronOpen: { transform: [{ rotate: '180deg' }] },
+  detailsToggle: { alignItems: 'center', flexDirection: 'row', gap: 4, marginTop: 8, paddingVertical: 4 },
+  detailsToggleText: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   doneBtn: { marginTop: 16, width: '100%' },
-  enrollNote: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 6 },
-  error: { color: COLORS.red, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
   explorerBtn: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 12 },
   explorerText: { color: COLORS.navy, fontSize: 13, fontWeight: '700' },
-  passwordInput: {
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    borderWidth: 1,
-    fontSize: 14,
-    marginTop: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
   row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5 },
   rowDanger: { color: COLORS.red },
   rowLabel: { color: COLORS.textMuted, fontSize: 12 },

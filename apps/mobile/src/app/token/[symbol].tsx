@@ -763,20 +763,20 @@ export default function TokenDetail() {
       title: 'Confirm Lock',
       actionLabel: 'Sign & Create Lock',
       fromAddress: walletAddress,
-      toAddress: vaultStatus.address,
-      toLabel: 'Vault',
       network: getChainDisplayName(tokenChain, availableChains),
       rows: [
         { label: 'You lock', value: `${fmtNum(amt)} ${sym} (${fmtUsd(amt * entryPrice)})` },
         { label: 'Unlock date', value: new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) },
         { label: 'Target', value: targetPrice ? `${targetMultiple}x · ${fmtPrice(targetPrice)}` : 'None — date lock' },
+        { label: 'Network fee', value: 'Estimated at signing' },
+      ],
+      details: [
         { label: 'Exit', value: targetPrice ? (autoSell ? exitLabel : 'Unlock to wallet') : 'Unlock to wallet' },
         { label: 'Ladder', value: ladderOn ? ladder.map((s) => `${s.percent}% @ ${s.multiple}x`).join(' · ') : 'Off' },
         { label: 'Trailing stop', value: trailing ? `${trailing / 100}%` : 'Off' },
         { label: 'Break mode', value: breakMode === 'immutable' ? 'Immutable — no early break' : breakMode === 'penalty' ? `Penalty break — ${fees.defaultPenaltyPct}% after ${fees.breakCoolingOffHours}h cooling-off` : `Guardian break — approval + ${fees.guardianBreakDelayHours}h delay` },
         { label: 'Slippage', value: `${fees.defaultSlippagePct}%` },
         { label: 'Stelix fee', value: feeLabel },
-        { label: 'Network fee', value: 'Estimated at signing' },
       ],
       warning: 'You approve the token spend, then the lock is created.',
       explorerBase: tokenChain.explorerUrl,
@@ -929,7 +929,12 @@ export default function TokenDetail() {
         </Pressable>
         <View style={styles.head}>
           <View style={styles.headToken}>
-            <TokenLogo chainId={chainId} address={address} symbol={sym} size={36} logoUrl={storeToken?.logoUrl} />
+            <View style={styles.headLogoWrap}>
+              <TokenLogo chainId={chainId} address={address} symbol={sym} size={36} logoUrl={storeToken?.logoUrl} />
+              <View style={styles.headChainBadge}>
+                <TokenLogo chainId={chainId} address="" symbol={tokenChain.nativeSymbol} size={16} fallbackTone="light" />
+              </View>
+            </View>
             <View style={styles.headTokenText}>
               <Text style={styles.title} numberOfLines={1}>{sym || 'Token'}</Text>
               <Text style={styles.sub} numberOfLines={1}>{name}</Text>
@@ -1503,6 +1508,8 @@ const styles = StyleSheet.create({
   disciplineCard: { marginTop: 12, padding: 14 },
   footPrice: { color: COLORS.mintDark, fontSize: 16, fontWeight: '800' },
   head: { alignItems: 'center', flexDirection: 'row', gap: 8 },
+  headChainBadge: { backgroundColor: COLORS.bg, borderRadius: 999, bottom: -2, padding: 1, position: 'absolute', right: -2 },
+  headLogoWrap: { position: 'relative' },
   headRight: { alignItems: 'flex-end', flexShrink: 0, gap: 2 },
   headToken: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 8, minWidth: 0 },
   headTokenText: { flex: 1, minWidth: 0 },

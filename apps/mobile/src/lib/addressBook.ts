@@ -84,6 +84,43 @@ export async function removeSavedAddress(id: string): Promise<SavedAddress[]> {
   return next;
 }
 
+/** Edit a contact's label and/or address. Throws on an unknown id, an
+ *  invalid address, an empty label, or an address already saved under
+ *  another contact. Returns the updated contact. */
+export async function updateSavedAddress(
+  id: string,
+  label: string,
+  address: string,
+): Promise<SavedAddress> {
+  const kind = validateSavedAddress(address);
+  if (!kind) {
+    throw new Error('That does not look like a valid wallet address (EVM 0x… or Solana base58).');
+  }
+  const cleanLabel = label.trim();
+  if (!cleanLabel) throw new Error('Give the address a label (e.g. “Mum” or “Exchange”).');
+  const contacts = await loadAddressBook();
+  const idx = contacts.findIndex((c) => c.id === id);
+  if (idx === -1) throw new Error('That address is not in your address book.');
+  const normalized = address.trim();
+  if (
+    contacts.some(
+      (c) => c.id !== id && c.address.toLowerCase() === normalized.toLowerCase(),
+    )
+  ) {
+    throw new Error('That address is already in your address book.');
+  }
+  const updated: SavedAddress = {
+    ...contacts[idx],
+    label: cleanLabel,
+    address: normalized,
+    kind,
+  };
+  const next = contacts.slice();
+  next[idx] = updated;
+  await saveAll(next);
+  return updated;
+}
+
 /** Short display form, e.g. 0x1234…5678. */
 export function displaySavedAddress(address: string): string {
   return shortAddr(address, 6);

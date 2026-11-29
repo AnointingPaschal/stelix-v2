@@ -11,7 +11,7 @@
  *   receive.
  * - the lock refresh (store/AppContext.tsx): a lock that matures, hits
  *   its target, is sold, or has a break requested / executed.
- * - the bridge screen (app/bridge.tsx): burn sent / USDC collected.
+ * - the bridge screen (app/(tabs)/bridge.tsx): burn sent / USDC collected.
  *
  * Plain-language rule (silent app): every title/body here is
  * user-facing, so it never mentions the admin, infrastructure, or how

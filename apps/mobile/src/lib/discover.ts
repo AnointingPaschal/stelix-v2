@@ -35,9 +35,11 @@
  *     Verified live from this VM on 2026-11-28 (387 Alpha-tagged coins,
  *     page 2 returns a full 100 rows). No key needed. Binance's own
  *     Alpha endpoints and CoinGecko's `binance-alpha` category both 404,
- *     so CMC is the list source. The listing feed carries no chain or
- *     contract address — Alpha rows use a stable `cmc:<id>` address, a
- *     CoinMarketCap icon URL, and do not navigate to a token detail page.
+ *     so CMC is the list source. The listing feed carries no per-row
+ *     chain or contract address — Alpha rows use a stable `cmc:<id>`
+ *     address, resolve their chain to BNB (the tab lists BNB-chain
+ *     tokens), and a CoinMarketCap icon URL, and do not navigate to a
+ *     token detail page.
  *     Prices, 24h change, market cap and volume are live from CMC.
  *     The tab is labelled "BSC Alpha" in the app; the CMC query tag
  *     stays `binance-alpha` — only the label changed.
@@ -66,10 +68,10 @@
  * No secrets, no keys. Pure helpers are unit-testable with an injected
  * fetch implementation.
  */
-import { getChain, getChainDisplayName, isChainActive, USABLE_CHAINS } from './chains';
+import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, isChainActive, USABLE_CHAINS, type ChainConfig } from './chains';
 import { normalizeChainId } from './tokenLogos';
 import type { TokenMarketData } from './prices';
-import { fetchTokenMarketData } from './prices';
+import { fetchTokenMarketData, wrappedNativeAddress } from './prices';
 
 export interface DiscoverToken {
   symbol: string;
@@ -97,6 +99,11 @@ export interface DiscoverToken {
   /** Real logo URL from DexScreener enrichment (info.imageUrl), or null
    *  — the TokenLogo component then resolves one via tokenLogos. */
   iconUrl: string | null;
+  /** Top-holdings rows only: the wallet's balance of this token, in
+   *  whole tokens, and its USD value (balance x price), or null when
+   *  no price is known. Absent on every other Discover row. */
+  balanceAmount?: number | null;
+  holdingValueUsd?: number | null;
 }
 
 export interface DiscoverResult {
@@ -106,7 +113,7 @@ export interface DiscoverResult {
   updatedAt: number;
 }
 
-export type DiscoverTab = 'trending' | 'gainers' | 'new' | 'alpha';
+export type DiscoverTab = 'trending' | 'gainers' | 'new' | 'alpha' | 'smc';
 export type DiscoverSort = 'trending' | 'volume' | 'marketcap' | 'newest' | 'gainers';
 
 export interface DiscoverFilters {
@@ -196,6 +203,39 @@ export function resolveUpstreamChainId(slug: string): string {
     (c) => c.geckoTerminalNetwork === normalized || c.dexScreenerChainId === normalized,
   );
   return bySlug ? bySlug.id : normalized;
+}
+
+/**
+ * Resolve the chain a Discover row belongs to, so the row always has
+ * a chain label. Rows that carry a chain from the upstream feed keep
+ * it. BSC Alpha rows carry none in the feed — the tab lists BNB-chain
+ * tokens, so they resolve to 'bnb'. Anything else with no chain falls
+ * back to the default chain rather than rendering a blank label
+ * (unreachable for displayed rows: the filters drop unknown chains
+ * before display).
+ */
+export function resolveDiscoverChainId(
+  token: Pick<DiscoverToken, 'chainId' | 'address'>,
+): string {
+  if (token.chainId) return token.chainId;
+  if (token.address.startsWith('cmc:')) return 'bnb';
+  return getChain(token.chainId).id;
+}
+
+/** User-facing chain label for a Discover row — the short chain name
+ *  beside the token, the way DexScreener shows it. Uses the shared
+ *  display helper, so network-type words never appear. `chains` is
+ *  the list the name is shown alongside (pass the available chains
+ *  when known) so colliding names disambiguate by chain id. */
+export function discoverChainLabel(
+  token: Pick<DiscoverToken, 'chainId' | 'address'>,
+  chains?: readonly { id: string; name: string; chainId: number | null }[],
+): string {
+  const id = resolveDiscoverChainId(token);
+  // Same short labels as the chain filter chips (BNB, not "BNB Chain").
+  const chip = DISCOVER_CHAINS.find((c) => c.id === id);
+  if (chip) return chip.label;
+  return getChainDisplayName(getChain(id), chains);
 }
 
 /** "pancakeswap_v2" -> "PancakeSwap V2" for display. */
@@ -698,6 +738,10 @@ const TAB_SORT: Record<DiscoverTab, DiscoverSort> = {
   gainers: 'gainers',
   new: 'newest',
   alpha: 'marketcap',
+  // The holdings tab sorts by holding value, not market cap — the
+  // screen sorts it directly (see sortSmcHoldings); this entry only
+  // keeps the record exhaustive.
+  smc: 'marketcap',
 };
 
 export interface DiscoverPageResult {
@@ -734,11 +778,12 @@ const CMC_ALPHA_PAGE_SIZE = 100;
 
 /**
  * Map one CoinMarketCap Alpha listing row to a DiscoverToken. The CMC
- * listing feed carries no chain or contract address, so these rows use
- * a stable `cmc:<id>` address (never a real contract address), no chain
- * (the screen does not navigate on them), and the CoinMarketCap icon
- * URL — no logo resolution is needed. pairCreatedAt is the CMC
- * dateAdded, so the Newest sort orders by listing date.
+ * listing feed carries no per-row chain or contract address, so these
+ * rows use a stable `cmc:<id>` address (never a real contract address)
+ * and the CoinMarketCap icon URL — no logo resolution is needed. The
+ * chain resolves to 'bnb': the tab lists BNB-chain (BSC Alpha)
+ * tokens, so every Alpha row has a chain label. pairCreatedAt is the
+ * CMC dateAdded, so the Newest sort orders by listing date.
  */
 export function mapCmcAlphaListing(c: CmcAlphaListing): DiscoverToken {
   const q = c.quotes?.[0];
@@ -747,7 +792,7 @@ export function mapCmcAlphaListing(c: CmcAlphaListing): DiscoverToken {
   return {
     symbol: c.symbol ?? '',
     name: c.name ?? '',
-    chainId: '',
+    chainId: 'bnb',
     address: typeof c.id === 'number' ? `cmc:${c.id}` : '',
     pairAddress: null,
     priceUsd: num(q?.price),
@@ -854,6 +899,11 @@ export async function fetchDiscoverPage(
   // BSC Alpha has its own feed (CoinMarketCap) — no chain filter
   // or DexScreener enrichment applies.
   if (tab === 'alpha') return fetchAlphaPage(safePage, fetchImpl);
+  // Top holdings has its own fetcher (fetchSmcHoldings) — it never
+  // goes through the GeckoTerminal page path.
+  if (tab === 'smc') {
+    return { tokens: [], hasMore: false, source: 'dexscreener', error: null, updatedAt: Date.now() };
+  }
   // The free tier ends at page 10 (page 11+ is HTTP 401) — never
   // request beyond it; the screen already stops paging at 10.
   if (safePage > GECKO_MAX_PAGE) {
@@ -982,6 +1032,434 @@ export async function fetchDiscoverTab(
       updatedAt: Date.now(),
     };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Top holdings (one configured wallet, across the active EVM chains)
+// ---------------------------------------------------------------------------
+
+/** How many holdings the tab shows at most, by value. */
+export const SMC_TOP_HOLDINGS_CAP = 20;
+
+const SMC_WALLET_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/** True for a well-formed EVM wallet address — the only shape the
+ *  holdings tab ever fetches for. Anything else is "not set". */
+export function isSmcDaoWalletAddress(v: unknown): v is string {
+  return typeof v === 'string' && SMC_WALLET_ADDRESS_RE.test(v.trim());
+}
+
+/**
+ * Public Blockscout v2 instances (keyless, no account) — the same
+ * instances History already uses (see lib/history.ts). No public
+ * Blockscout exists for BNB or Polygon, and Plasma's explorer is
+ * Routescan-based, so those chains use the RPC balance check below.
+ */
+const SMC_BLOCKSCOUT_BASES: Record<string, string> = {
+  'arc-mainnet': 'https://explorer.arc.io',
+  ethereum: 'https://eth.blockscout.com',
+  base: 'https://base.blockscout.com',
+};
+
+interface SmcRawHolding {
+  chainId: string;
+  address: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  amount: number;
+}
+
+interface BlockscoutTokenBalance {
+  token?: { address?: string; symbol?: string; name?: string; decimals?: string | number };
+  value?: string;
+}
+
+/** ERC-20 balances for one wallet on a Blockscout-covered chain.
+ *  GET /api/v2/addresses/<address>/token-balances — a plain array
+ *  (an { items } wrapper is accepted too). Throws on a failed call,
+ *  so the caller can tell "chain failed" from "chain is quiet". */
+async function fetchBlockscoutTokenBalances(
+  chain: ChainConfig,
+  walletAddress: string,
+  fetchImpl: FetchImpl,
+): Promise<SmcRawHolding[]> {
+  const base = SMC_BLOCKSCOUT_BASES[chain.id];
+  if (!base) return [];
+  const res = await fetchWithTimeout(
+    `${base}/api/v2/addresses/${walletAddress}/token-balances`,
+    fetchImpl,
+  );
+  if (!res.ok) throw new Error('Holdings are unavailable right now.');
+  const json = await res.json();
+  const items: BlockscoutTokenBalance[] = Array.isArray(json)
+    ? json
+    : Array.isArray(json?.items)
+      ? json.items
+      : [];
+  const out: SmcRawHolding[] = [];
+  for (const item of items) {
+    const address = item.token?.address;
+    const decimals =
+      typeof item.token?.decimals === 'number'
+        ? item.token.decimals
+        : Number(item.token?.decimals ?? NaN);
+    if (!address || !Number.isFinite(decimals) || typeof item.value !== 'string') continue;
+    let raw: bigint;
+    try {
+      raw = BigInt(item.value);
+    } catch {
+      continue;
+    }
+    if (raw <= 0n) continue;
+    out.push({
+      chainId: chain.id,
+      address,
+      symbol: item.token?.symbol ?? '',
+      name: item.token?.name ?? '',
+      decimals,
+      amount: Number(raw) / 10 ** decimals,
+    });
+  }
+  return out;
+}
+
+/** Decimals of the chain's well-known stablecoins, for the RPC
+ *  balance check on chains without a public Blockscout instance.
+ *  BNB stablecoins are 18 decimals; Polygon and Plasma are 6. */
+const SMC_STABLECOIN_DECIMALS: Record<string, number> = {
+  bnb: 18,
+  polygon: 6,
+  plasma: 6,
+};
+
+/** Balance of one ERC-20 for one wallet via a plain eth_call
+ *  (balanceOf), no key. Returns 0 with ok false on any failure — a
+ *  single token failing must never fail the whole chain, but the
+ *  caller needs to know whether the chain answered at all. */
+async function fetchRpcTokenBalance(
+  chain: ChainConfig,
+  tokenAddress: string,
+  walletAddress: string,
+  decimals: number,
+  fetchImpl: FetchImpl,
+): Promise<{ amount: number; ok: boolean }> {
+  try {
+    const data = `0x70a08231${walletAddress.slice(2).toLowerCase().padStart(64, '0')}`;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const rpcRes = await fetchImpl(chain.rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'eth_call',
+          params: [{ to: tokenAddress, data }, 'latest'],
+        }),
+        signal: ctrl.signal,
+      });
+      if (!rpcRes.ok) return { amount: 0, ok: false };
+      const json = await rpcRes.json();
+      const hex = typeof json?.result === 'string' ? json.result : '';
+      if (!/^0x[0-9a-fA-F]+$/.test(hex)) return { amount: 0, ok: false };
+      const raw = BigInt(hex);
+      return { amount: raw <= 0n ? 0 : Number(raw) / 10 ** decimals, ok: true };
+    } finally {
+      clearTimeout(t);
+    }
+  } catch {
+    return { amount: 0, ok: false };
+  }
+}
+
+/**
+ * Holdings on a chain with no public Blockscout instance: check the
+ * balances of the tokens the wallet can hold there that we already
+ * know — the chain's stablecoins plus the registry tokens for the
+ * chain. A token nobody registered and nobody holds as a stablecoin
+ * cannot be seen this way; the Blockscout chains above see everything.
+ * ok is false only when every check failed (the RPC never answered)
+ * — a single token failing never fails the chain — and true when
+ * there was nothing to check.
+ */
+async function fetchRpcKnownTokenBalances(
+  chain: ChainConfig,
+  walletAddress: string,
+  registryTokens: readonly { chainId: string; address: string; decimals: number }[],
+  fetchImpl: FetchImpl,
+): Promise<{ holdings: SmcRawHolding[]; ok: boolean }> {
+  const known = new Map<string, { decimals: number; symbol: string; name: string }>();
+  const stableDec = SMC_STABLECOIN_DECIMALS[chain.id] ?? 6;
+  for (const [slot, addr] of Object.entries(chain.stablecoins ?? {})) {
+    if (addr) known.set(addr.toLowerCase(), { decimals: stableDec, symbol: slot, name: slot });
+  }
+  if (chain.exitStablecoinAddress) {
+    known.set(chain.exitStablecoinAddress.toLowerCase(), {
+      decimals: stableDec,
+      symbol: chain.exitStablecoin,
+      name: chain.exitStablecoin,
+    });
+  }
+  for (const t of registryTokens) {
+    if (t.chainId === chain.id && t.address) {
+      known.set(t.address.toLowerCase(), { decimals: t.decimals, symbol: '', name: '' });
+    }
+  }
+  const results = await Promise.all(
+    [...known.entries()].map(async ([address, meta]) => {
+      const { amount, ok } = await fetchRpcTokenBalance(chain, address, walletAddress, meta.decimals, fetchImpl);
+      return { address, meta, amount, ok };
+    }),
+  );
+  const holdings: SmcRawHolding[] = results
+    .filter((r) => r.amount > 0)
+    .map((r) => ({ chainId: chain.id, address: r.address, symbol: r.meta.symbol, name: r.meta.name, decimals: r.meta.decimals, amount: r.amount }));
+  return { holdings, ok: results.length === 0 || results.some((r) => r.ok) };
+}
+
+/** Native (gas-asset) balance for one wallet on a Blockscout-covered
+ *  chain: GET /api/v2/addresses/<address> -> coin_balance, in wei
+ *  (always 18 decimals — see EVM_NATIVE_RPC_DECIMALS). Throws on a
+ *  failed call, so the caller can fall back to the plain RPC read. */
+async function fetchBlockscoutCoinBalance(
+  chain: ChainConfig,
+  walletAddress: string,
+  fetchImpl: FetchImpl,
+): Promise<bigint> {
+  const base = SMC_BLOCKSCOUT_BASES[chain.id];
+  if (!base) throw new Error('Holdings are unavailable right now.');
+  const res = await fetchWithTimeout(`${base}/api/v2/addresses/${walletAddress}`, fetchImpl);
+  if (!res.ok) throw new Error('Holdings are unavailable right now.');
+  const json = await res.json();
+  const raw = typeof json?.coin_balance === 'string' ? json.coin_balance : '';
+  if (!/^\d+$/.test(raw)) throw new Error('Holdings are unavailable right now.');
+  return BigInt(raw);
+}
+
+/** Native balance via a plain eth_getBalance RPC call (wei). Throws
+ *  on any failure — the caller treats it as "chain failed". */
+async function fetchRpcNativeBalanceWei(
+  chain: ChainConfig,
+  walletAddress: string,
+  fetchImpl: FetchImpl,
+): Promise<bigint> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const rpcRes = await fetchImpl(chain.rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'eth_getBalance',
+        params: [walletAddress, 'latest'],
+      }),
+      signal: ctrl.signal,
+    });
+    if (!rpcRes.ok) throw new Error('Holdings are unavailable right now.');
+    const json = await rpcRes.json();
+    const hex = typeof json?.result === 'string' ? json.result : '';
+    if (!/^0x[0-9a-fA-F]+$/.test(hex)) throw new Error('Holdings are unavailable right now.');
+    return BigInt(hex);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/**
+ * The wallet's native holding on one chain, as a SmcRawHolding, or
+ * null when the balance is zero. Never throws: when every source
+ * fails it reports ok false (a failed chain) with no holding, so one
+ * chain failing never fails the whole tab. Blockscout's address
+ * endpoint is tried first where a public instance exists (Arc,
+ * Ethereum, Base) — the plain RPC read is only the fallback there —
+ * and the RPC read is the path where there is no public Blockscout
+ * instance (BNB, Polygon, Plasma). The holding is priced through its
+ * wrapped twin (see wrappedNativeAddress) so the row carries the
+ * same price as the wrapped token; a chain with no wrapped twin
+ * keeps a `native:<chain>` address, shows its balance with no
+ * price, and never opens a token detail page.
+ */
+async function fetchNativeHolding(
+  chain: ChainConfig,
+  walletAddress: string,
+  fetchImpl: FetchImpl,
+): Promise<{ holding: SmcRawHolding | null; ok: boolean }> {
+  let wei: bigint | null = null;
+  if (SMC_BLOCKSCOUT_BASES[chain.id]) {
+    try {
+      wei = await fetchBlockscoutCoinBalance(chain, walletAddress, fetchImpl);
+    } catch {
+      wei = null;
+    }
+  }
+  if (wei === null) {
+    try {
+      wei = await fetchRpcNativeBalanceWei(chain, walletAddress, fetchImpl);
+    } catch {
+      return { holding: null, ok: false };
+    }
+  }
+  if (wei <= 0n) return { holding: null, ok: true };
+  return {
+    holding: {
+      chainId: chain.id,
+      address: wrappedNativeAddress(chain.id) ?? `native:${chain.id}`,
+      symbol: chain.nativeSymbol,
+      name: chain.nativeName,
+      decimals: EVM_NATIVE_RPC_DECIMALS,
+      amount: Number(wei) / 10 ** EVM_NATIVE_RPC_DECIMALS,
+    },
+    ok: true,
+  };
+}
+
+/** Largest holding value first; holdings with no known price sort last. */
+export function sortSmcHoldings(tokens: DiscoverToken[]): DiscoverToken[] {
+  return [...tokens].sort((a, b) => {
+    const av = a.holdingValueUsd ?? null;
+    const bv = b.holdingValueUsd ?? null;
+    if (av === null && bv === null) return a.symbol.localeCompare(b.symbol);
+    if (av === null) return 1;
+    if (bv === null) return -1;
+    return bv - av || a.symbol.localeCompare(b.symbol);
+  });
+}
+
+export interface SmcHoldingsOptions {
+  /** Chains to check (defaults to the usable chains). Testnet entries
+   *  served by the admin are honoured when passed in. */
+  chains?: readonly ChainConfig[];
+  /** Registry tokens for the RPC balance check on chains without a
+   *  public Blockscout instance (see fetchRpcKnownTokenBalances). */
+  registryTokens?: readonly { chainId: string; address: string; decimals: number }[];
+  fetchImpl?: FetchImpl;
+}
+
+/**
+ * Top holdings of one wallet across the active EVM chains, sorted by
+ * value, capped at SMC_TOP_HOLDINGS_CAP. Balances come from the
+ * keyless Blockscout token lists where a public instance exists
+ * (Arc, Ethereum, Base) and from plain RPC balance checks of the
+ * known tokens elsewhere (BNB, Polygon, Plasma); the native
+ * (gas-asset) balance of every chain is included too, priced through
+ * its wrapped twin where one is known — a wallet that only holds
+ * native BNB still shows that holding. Prices come from the
+ * DexScreener batch lookup, the same enrichment the other tabs use.
+ * A chain failing never fails the whole tab; only when every chain
+ * fails does the result report unavailable. A wallet with no
+ * holdings on any checked chain returns an empty list with no
+ * error — a genuinely quiet wallet, never a failure.
+ */
+export async function fetchSmcHoldings(
+  walletAddress: string,
+  options: SmcHoldingsOptions = {},
+): Promise<DiscoverResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  if (!isSmcDaoWalletAddress(walletAddress)) {
+    return { tokens: [], source: 'unavailable', error: null, updatedAt: Date.now() };
+  }
+  const wallet = walletAddress.trim();
+  const chains = (options.chains ?? USABLE_CHAINS).filter(
+    (c) => c.kind === 'evm' && typeof c.chainId === 'number' && isChainActive(c.id),
+  );
+  const registryTokens = options.registryTokens ?? [];
+  const settled = await Promise.all(
+    chains.map(async (chain) => {
+      // ERC-20 balances and the native balance are independent —
+      // either one answering means the chain answered.
+      const [tokens, native] = await Promise.all([
+        (SMC_BLOCKSCOUT_BASES[chain.id]
+          ? fetchBlockscoutTokenBalances(chain, wallet, fetchImpl)
+              .then((holdings) => ({ holdings, ok: true as const }))
+              .catch(() => ({ holdings: [] as SmcRawHolding[], ok: false as const }))
+          : fetchRpcKnownTokenBalances(chain, wallet, registryTokens, fetchImpl)
+        ),
+        fetchNativeHolding(chain, wallet, fetchImpl),
+      ]);
+      const holdings = [...tokens.holdings];
+      if (native.holding) holdings.push(native.holding);
+      return { holdings, ok: tokens.ok || native.ok };
+    }),
+  );
+  const allFailed = settled.length > 0 && settled.every((s) => !s.ok);
+  if (allFailed) {
+    return {
+      tokens: [],
+      source: 'unavailable',
+      error: 'Top holdings are unavailable right now.',
+      updatedAt: Date.now(),
+    };
+  }
+  // One row per token per chain; a token seen twice sums its balance.
+  const byKey = new Map<string, SmcRawHolding>();
+  for (const s of settled) {
+    for (const h of s.holdings) {
+      if (!h.symbol && !h.address) continue;
+      const key = `${h.chainId}:${h.address.toLowerCase()}`;
+      const cur = byKey.get(key);
+      if (cur) cur.amount += h.amount;
+      else byKey.set(key, { ...h });
+    }
+  }
+  const seeds: DiscoverToken[] = [...byKey.values()]
+    .filter((h) => h.amount > 0)
+    .map((h) => ({
+      symbol: h.symbol,
+      name: h.name,
+      chainId: h.chainId,
+      address: h.address,
+      pairAddress: null,
+      priceUsd: null,
+      change24h: null,
+      change1h: null,
+      marketCap: null,
+      marketCapSource: null,
+      fdvUsd: null,
+      liquidityUsd: null,
+      volume24h: null,
+      txns24h: null,
+      dexId: null,
+      url: null,
+      pairCreatedAt: null,
+      iconUrl: null,
+      balanceAmount: h.amount,
+      holdingValueUsd: null,
+    }));
+  if (seeds.length === 0) {
+    return { tokens: [], source: 'dexscreener', error: null, updatedAt: Date.now() };
+  }
+  // Rows with a `native:` address have no wrapped twin to price
+  // through — DexScreener has no pair for them, so they skip the
+  // batch lookup and keep their balance with no price.
+  const priced = seeds.filter((s) => !s.address.startsWith('native:'));
+  const unpriced = seeds.filter((s) => s.address.startsWith('native:'));
+  const enriched = [...(await enrichWithDexScreener(priced, fetchImpl)), ...unpriced];
+  const valued = enriched
+    .map((t) => {
+      const seed = seeds.find(
+        (s) => s.chainId === t.chainId && s.address.toLowerCase() === t.address.toLowerCase(),
+      );
+      return {
+        ...t,
+        symbol: t.symbol || seed?.symbol || '',
+        // The balance source's name wins: a native row keeps the
+        // chain's native name instead of its wrapped twin's name.
+        name: seed?.name || t.name || '',
+        holdingValueUsd:
+          t.priceUsd !== null && t.balanceAmount != null ? t.balanceAmount * t.priceUsd : null,
+      };
+    })
+    .filter((t) => t.symbol && t.address);
+  return {
+    tokens: sortSmcHoldings(valued).slice(0, SMC_TOP_HOLDINGS_CAP),
+    source: 'dexscreener',
+    error: null,
+    updatedAt: Date.now(),
+  };
 }
 
 /** Search live pairs by symbol, name or token address (DexScreener).

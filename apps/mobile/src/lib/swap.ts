@@ -27,6 +27,7 @@ import { ethers } from 'ethers';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, VAULT_DEFAULTS } from './chains';
 import { getProvider } from './balances';
 import { recordBroadcastTx } from './localHistory';
+import { waitForReceipt } from './signing';
 
 export const PANCAKESWAP_V2_ROUTER = '0x10ED43C718714eb63d5aA57B78B54704E256024E';
 /** WBNB — the wrapped-native hop for PancakeSwap V2 paths on BNB. */
@@ -287,14 +288,30 @@ export interface SwapFeeEstimate {
   feeNative: string;
   feeUsd: number | null;
   gasLimit: bigint;
+  /**
+   * True when the live RPC estimate reverted and the fee was priced
+   * from a fixed gas budget instead (see estimateSwapFee). Still an
+   * honest estimate — never an invented exact fee — but the caller
+   * must not present it as a measured one.
+   */
+  fallback: boolean;
 }
 
 /** Live gas estimate for a PancakeSwap (BNB) swap from a fresh quote.
- *  Returns null when no estimate is possible — non-BNB chains (1inch
- *  builds the tx at execution time), Arc (no router), or an RPC failure
- *  (e.g. a token→token estimate reverts before the router allowance is
- *  set). The caller shows "estimated at signing" instead of inventing
- *  a fee. Never throws. */
+ *  Returns null only when no estimate is possible at all — non-BNB
+ *  chains (1inch builds the tx at execution time), Arc (no router),
+ *  or the RPC not answering for a gas price.
+ *
+ *  ROOT CAUSE of "Network fee could not be estimated" (2026-11-29):
+ *  `provider.estimateGas` simulates the swap against the CURRENT chain
+ *  state, and a token→… swap reverts in simulation while the router
+ *  still has no allowance — the approval only happens at execution
+ *  time. So every first-time token swap failed estimation and the user
+ *  was told the fee would appear "before you approve" — it never did.
+ *  Fix: when the live estimate reverts, price the fee from a fixed gas
+ *  budget instead (approve + swap for a token in, swap only for native
+ *  in) times the live gas price. The gas price is still live; only the
+ *  gas limit is a budget. Never throws. */
 export async function estimateSwapFee(
   quote: SwapQuote,
   fromAddress: string,
@@ -335,11 +352,23 @@ export async function estimateSwapFee(
         deadline,
       );
     }
-    const [gasLimit, feeData] = await Promise.all([
-      provider.estimateGas({ ...populated, from: fromAddress }),
-      provider.getFeeData(),
-    ]);
+    const feeData = await provider.getFeeData();
     const gasPrice = feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n;
+    let gasLimit: bigint;
+    let fallback = false;
+    try {
+      gasLimit = await provider.estimateGas({ ...populated, from: fromAddress });
+    } catch {
+      // Simulation reverted — almost always the missing router
+      // allowance for a token-in swap (see header). Price from a
+      // fixed budget: a token approval (~60k) + the swap (~250k),
+      // or the swap alone for native-in. Conservative on purpose:
+      // over-estimating the fee is honest, under-estimating strands
+      // the user at signing.
+      gasLimit = fromNative ? 200_000n : 310_000n;
+      fallback = true;
+    }
+    if (gasPrice === 0n) return null;
     const feeRaw = gasLimit * gasPrice;
     // Gas is priced in wei, always 18 decimals — never nativeDecimals.
     const feeNative = ethers.formatUnits(feeRaw, EVM_NATIVE_RPC_DECIMALS);
@@ -347,6 +376,7 @@ export async function estimateSwapFee(
       feeNative,
       feeUsd: nativePriceUsd !== null ? Number(feeNative) * nativePriceUsd : null,
       gasLimit,
+      fallback,
     };
   } catch {
     return null;
@@ -393,7 +423,10 @@ async function executePancakeSwap(
         to: PANCAKESWAP_V2_ROUTER,
         timestamp: Date.now(),
       });
-      const approveReceipt = await approveTx.wait();
+      const approveReceipt = await waitForReceipt(
+        approveTx,
+        'The approval did not go through — nothing was swapped. Try again.',
+      );
       approveHash = approveReceipt?.hash ?? approveTx.hash;
     }
     if (toNative) {
@@ -417,7 +450,10 @@ async function executePancakeSwap(
     to: PANCAKESWAP_V2_ROUTER,
     timestamp: Date.now(),
   });
-  const receipt = await tx.wait();
+  // A mined-but-reverted swap is a failure, even though there is a
+  // hash — waitForReceipt throws the plain message for it (ethers v6
+  // wait() throws before returning a status-0 receipt; see signing.ts).
+  const receipt = await waitForReceipt(tx, 'The swap did not go through — nothing was swapped. Try again.');
   return { hash: receipt?.hash ?? tx.hash, blockNumber: receipt?.blockNumber ?? null, approveHash };
 }
 
@@ -476,7 +512,7 @@ async function executeOneInchSwap(
       to: txData.to as string,
       timestamp: Date.now(),
     });
-    const receipt = await sent.wait();
+    const receipt = await waitForReceipt(sent, 'The swap did not go through — nothing was swapped. Try again.');
     return { hash: receipt?.hash ?? sent.hash, blockNumber: receipt?.blockNumber ?? null, approveHash: null };
   } finally {
     clearTimeout(t);

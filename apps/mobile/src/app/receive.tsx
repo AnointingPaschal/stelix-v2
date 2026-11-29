@@ -13,6 +13,7 @@ import { useApp } from '../store/AppContext';
 import { getChainDisplayName } from '../lib/chains';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
+import { TokenLogo } from '../components/TokenLogo';
 
 export default function Receive() {
   const { chain, chainAddress, availableChains } = useApp();
@@ -37,7 +38,7 @@ export default function Receive() {
       <ScreenHeader title="Receive Assets" onBack={() => router.back()} />
 
       <View style={styles.chainPill}>
-        <View style={styles.netDot} />
+        <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
         <Text style={styles.chainText}>{getChainDisplayName(chain, availableChains)}</Text>
       </View>
 
@@ -99,7 +100,6 @@ const styles = StyleSheet.create({
   chainText: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
   inner: { padding: 12 },
   label: { color: COLORS.text, fontSize: 14, fontWeight: '700', marginTop: 16 },
-  netDot: { backgroundColor: COLORS.mint, borderRadius: 999, height: 8, width: 8 },
   noAddr: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, textAlign: 'center' },
   qrCard: { alignItems: 'center', marginTop: 16, paddingVertical: 20 },
   root: { backgroundColor: COLORS.bg, flex: 1 },

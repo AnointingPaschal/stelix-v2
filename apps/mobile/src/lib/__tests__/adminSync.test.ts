@@ -20,10 +20,12 @@ import {
   maintenanceBlocksApp,
   maintenanceBlocksSigning,
   parseAdminSync,
+  parseHistorySettings,
   pickChainForMode,
   resolveEffectiveFees,
   visibleAnnouncements,
   MAINTENANCE_OFF,
+  DEFAULT_HISTORY_SETTINGS,
   type AdminSyncData,
 } from '../adminSync';
 
@@ -162,6 +164,61 @@ describe('parseAdminSync', () => {
     expect(data?.announcements).toEqual([]);
     expect(data?.maintenance).toEqual(MAINTENANCE_OFF);
     expect(data?.networkMode).toBeNull();
+  });
+});
+
+describe('History admin controls (parseHistorySettings)', () => {
+  it('defaults to mode both, cache off, no endpoint when the fields are absent', () => {
+    expect(parseAdminSync(syncBody())?.history).toEqual(DEFAULT_HISTORY_SETTINGS);
+    expect(parseHistorySettings({})).toEqual(DEFAULT_HISTORY_SETTINGS);
+    expect(parseHistorySettings(null)).toEqual(DEFAULT_HISTORY_SETTINGS);
+  });
+
+  it('parses all three fields from the top level when the admin serves them', () => {
+    const data = parseAdminSync(
+      syncBody({
+        historyRpcEndpoint: 'https://rpc.example/history',
+        historyCacheEnabled: true,
+        historyMode: 'local',
+      }),
+    );
+    expect(data?.history).toEqual({
+      rpcEndpoint: 'https://rpc.example/history',
+      cacheEnabled: true,
+      mode: 'local',
+    });
+  });
+
+  it('accepts a nested history record carrying the same field names', () => {
+    expect(
+      parseHistorySettings({
+        history: { historyRpcEndpoint: 'https://rpc.example/x', historyCacheEnabled: 1, historyMode: 'onchain' },
+      }),
+    ).toEqual({ rpcEndpoint: 'https://rpc.example/x', cacheEnabled: true, mode: 'onchain' });
+  });
+
+  it('an unknown mode, a non-http endpoint, or a mistyped toggle falls back to the defaults', () => {
+    expect(
+      parseHistorySettings({
+        historyRpcEndpoint: 'ftp://not-http',
+        historyCacheEnabled: 'yes',
+        historyMode: 'everything',
+      }),
+    ).toEqual(DEFAULT_HISTORY_SETTINGS);
+  });
+});
+
+describe('Top-holdings wallet address (smcDaoWallet)', () => {
+  const wallet = '0x1111111111111111111111111111111111111111';
+  it('parses a well-formed address from the sync payload', () => {
+    expect(parseAdminSync(syncBody({ smcDaoWallet: wallet }))?.smcDaoWallet).toBe(wallet);
+  });
+
+  it('is null when the field is absent, blank, or malformed — the tab shows its empty state', () => {
+    expect(parseAdminSync(syncBody())?.smcDaoWallet).toBeNull();
+    expect(parseAdminSync(syncBody({ smcDaoWallet: '' }))?.smcDaoWallet).toBeNull();
+    expect(parseAdminSync(syncBody({ smcDaoWallet: 'not-an-address' }))?.smcDaoWallet).toBeNull();
+    expect(parseAdminSync(syncBody({ smcDaoWallet: '0x1234' }))?.smcDaoWallet).toBeNull();
   });
 });
 

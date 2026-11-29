@@ -199,6 +199,31 @@ export async function listLocalTxs(wallet: string, chain: string): Promise<Local
   return parseRecords(await kvGet(scopeKey(wallet, chain)));
 }
 
+/**
+ * Every local record on one chain, across ALL wallets held in this
+ * app (self-custody + Circle), newest first, deduped by hash.
+ * History is per-chain, not per-wallet: a send from the Circle wallet
+ * on Arc was recorded under the Circle address, and querying only the
+ * self-custody address hid it from History entirely. All scopes here
+ * belong to this device's own wallets, so merging them is correct.
+ */
+export async function listLocalTxsForChain(chain: string): Promise<LocalTxRecord[]> {
+  const scopes = await readScopeIndex();
+  const seen = new Set<string>();
+  const out: LocalTxRecord[] = [];
+  for (const s of scopes) {
+    if (s.chain !== chain) continue;
+    for (const tx of await listLocalTxs(s.wallet, s.chain)) {
+      const key = normalizeHash(tx.hash);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(tx);
+    }
+  }
+  out.sort((a, b) => b.timestamp - a.timestamp);
+  return out;
+}
+
 /** Every pending record across all wallets/chains that have local history. */
 export async function listAllPendingLocalTxs(): Promise<LocalTxRecord[]> {
   const scopes = await readScopeIndex();
@@ -271,6 +296,25 @@ export async function clearAllLocalHistory(): Promise<void> {
     await kvDelete(scopeKey(s.wallet, s.chain));
   }
   await kvDelete(INDEX_KEY);
+}
+
+/** Remove one wallet's local-history records (used when that wallet
+ *  is removed from this device). Other wallets' records and the
+ *  shared scope index entries for them are untouched. Never throws. */
+export async function clearLocalHistoryForWallet(wallet: string): Promise<void> {
+  try {
+    const w = normalizeAddress(wallet);
+    const scopes = await readScopeIndex();
+    const mine = scopes.filter((s) => normalizeAddress(s.wallet) === w);
+    for (const s of mine) {
+      await kvDelete(scopeKey(s.wallet, s.chain));
+    }
+    if (mine.length > 0) {
+      await writeScopeIndex(scopes.filter((s) => normalizeAddress(s.wallet) !== w));
+    }
+  } catch {
+    // Best-effort: stale local records are harmless, the wallet is gone.
+  }
 }
 
 /* ------------------------------------------------------------------ */

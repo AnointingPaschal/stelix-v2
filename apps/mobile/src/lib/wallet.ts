@@ -653,7 +653,7 @@ export async function changePassword(oldPassword: string, newPassword: string): 
     wallets.map(async (w, i) => ({ ...w, encryptedSecret: await encryptSecret(secrets[i], newPassword) })),
   );
   await writeWallets(next);
-  // The biometric-gated copy holds the OLD password — it can no longer
+  // The stored copy holds the OLD password — it can no longer
   // decrypt anything, so wipe it; the next password sign re-saves it.
   await clearBiometricSessionPassword();
 }
@@ -665,20 +665,28 @@ export async function changePassword(oldPassword: string, newPassword: string): 
 // How it works, honestly: the wallet secret is encrypted under the
 // session password, so biometrics alone cannot decrypt it. After a
 // successful password sign, the modal may store the SESSION PASSWORD
-// itself in the OS keychain (expo-secure-store) with
-// requireAuthentication — the OS only releases it after a biometric
-// check, and only on native (SecureStore is an empty object on web, so
-// this always returns false there and the modal hides the biometric
-// option). The stored value is the password, never the seed or private
-// key, and it is wiped by clearBiometricSessionPassword() (called when
-// biometrics are switched off in Settings or the wallet is wiped).
+// itself in the OS keychain (expo-secure-store). The stored value is the
+// password, never the seed or private key, and it is wiped by
+// clearBiometricSessionPassword() (called when biometrics are switched
+// off in Settings or the wallet is wiped).
+//
+// The fingerprint check itself is NOT this keychain read — that was the
+// old design, and it was the bug: the read only prompts when an entry
+// already exists, so with nothing stored it returned null silently and
+// the user never saw a scanner. The check is an explicit
+// expo-local-authentication call in lib/biometrics.ts, made BEFORE this
+// read, and this read is a plain one with no auth gate — exactly one
+// prompt, and the copy is only ever read after the user passed it.
 // Nothing here logs the password.
 // ---------------------------------------------------------------------------
 const BIOMETRIC_PASSWORD_KEY = 'stelix_biometric_session_password_v1';
 
-/** Best-effort: store the session password behind a biometric gate.
+/** Best-effort: store the session password in the OS keychain.
  *  Returns false on web / when SecureStore is unavailable — the caller
- *  then just keeps asking for the typed password. */
+ *  then just keeps asking for the typed password. Silent by design: no
+ *  prompt here — the fingerprint check already happened before the
+ *  sign (or biometrics are off), so prompting again on the success
+ *  screen would be a second, context-free scan after the money moved. */
 export async function saveBiometricSessionPassword(password: string): Promise<boolean> {
   if (isWeb()) return false;
   try {
@@ -689,10 +697,7 @@ export async function saveBiometricSessionPassword(password: string): Promise<bo
     );
     if (typeof mod.setItemAsync !== 'function') return false;
     await withTimeout(
-      mod.setItemAsync(BIOMETRIC_PASSWORD_KEY, password, {
-        requireAuthentication: true,
-        authenticationPrompt: 'Authenticate to enable biometric signing',
-      }),
+      mod.setItemAsync(BIOMETRIC_PASSWORD_KEY, password),
       10_000,
       'SecureStore.setItemAsync(biometric password)',
     );
@@ -702,10 +707,12 @@ export async function saveBiometricSessionPassword(password: string): Promise<bo
   }
 }
 
-/** Release the stored session password after the OS biometric prompt.
- *  Returns null when nothing is stored, biometrics fail/cancel, or on
- *  web. The caller uses the returned password exactly like a typed one
- *  (decrypt → sign once) and never stores it elsewhere. */
+/** Read the stored session password. Plain read, no auth gate: the
+ *  caller (the signing modal) already passed the explicit fingerprint /
+ *  face check, and gating the read as well would prompt a second time.
+ *  Returns null when nothing is stored or on web. The caller uses the
+ *  returned password exactly like a typed one (decrypt → sign once) and
+ *  never stores it elsewhere. */
 export async function readBiometricSessionPassword(): Promise<string | null> {
   if (isWeb()) return null;
   try {
@@ -716,10 +723,7 @@ export async function readBiometricSessionPassword(): Promise<string | null> {
     );
     if (typeof mod.getItemAsync !== 'function') return null;
     return await withTimeout(
-      mod.getItemAsync(BIOMETRIC_PASSWORD_KEY, {
-        requireAuthentication: true,
-        authenticationPrompt: 'Authenticate to sign this transaction',
-      }),
+      mod.getItemAsync(BIOMETRIC_PASSWORD_KEY),
       10_000,
       'SecureStore.getItemAsync(biometric password)',
     );

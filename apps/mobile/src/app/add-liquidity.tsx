@@ -19,7 +19,7 @@
  *  Signing is fingerprint-first through SignTransactionModal, the
  *  same modal every on-chain action uses. No seed phrase, key or
  *  password is ever shown or stored here. */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -54,6 +54,7 @@ import { getSignerForChain } from '../lib/signer';
 import { getChain, getChainDisplayName } from '../lib/chains';
 import { fmtNum, fmtPrice } from '../lib/format';
 import { Btn, BottomSheet, Card, SectionTitle } from '../components/ui';
+import { TokenLogo } from '../components/TokenLogo';
 import { BottomNav } from '../components/AppShell';
 import {
   SignTransactionModal,
@@ -247,21 +248,21 @@ export default function AddLiquidity() {
       title: 'Confirm Add Liquidity',
       actionLabel: 'Sign & Add Liquidity',
       fromAddress: walletAddress,
-      toAddress: '0x39654A85A4C05127f5Fd6ED22CAeC077A0fB1377',
-      toLabel: 'Uniswap V3 position manager',
       network: getChainDisplayName(chain, availableChains),
       rows: [
         { label: 'You add', value: `${fmtNum(baseNum, 4)} ${poolToken.symbol} + ${fmtNum(quoteNum, 2)} ${quoteToken.symbol}` },
+        { label: 'You receive', value: 'A liquidity position (NFT) in your wallet' },
+        { label: 'Network fee', value: 'Estimated at signing' },
+      ],
+      details: [
         {
           label: pool ? 'Current price' : 'Starting price',
           value: price !== null ? `${fmtPrice(price)} ${quoteToken.symbol} per ${poolToken.symbol}` : '—',
         },
         { label: 'Price range', value: rangeLabel },
         { label: 'Fee tier', value: '0.3% of each swap' },
-        { label: 'You receive', value: 'A liquidity position (NFT) in your wallet' },
         { label: 'Trading fees', value: '0.3% of swaps in this pool go to the position owner — you' },
         { label: 'Slippage guard', value: `${DEFAULT_MINT_SLIPPAGE_BPS / 100}% on min amounts` },
-        { label: 'Network fee', value: 'Estimated at signing' },
       ],
       warning: pool
         ? 'You approve both tokens, then the position is minted. The amounts must match the pool price.'
@@ -370,9 +371,17 @@ export default function AddLiquidity() {
             <Text style={styles.doneLabel}>Position NFT</Text>
             <Text style={styles.doneValue}>{mintTokenId !== null ? `#${mintTokenId}` : 'See transaction'}</Text>
             <Text style={styles.doneLabel}>You added</Text>
-            <Text style={styles.doneValue}>
-              {fmtNum(baseNum, 4)} {poolToken.symbol} + {fmtNum(quoteNum, 2)} {quoteToken.symbol}
-            </Text>
+            <View style={styles.doneTokens}>
+              <TokenLogo chainId={POOL_CHAIN_ID} address={poolToken.address} symbol={poolToken.symbol} size={20} />
+              <Text style={styles.doneValue}>
+                {fmtNum(baseNum, 4)} {poolToken.symbol}
+              </Text>
+              <Text style={styles.doneValue}>+</Text>
+              <TokenLogo chainId={POOL_CHAIN_ID} address={quoteToken.address} symbol={quoteToken.symbol} size={20} />
+              <Text style={styles.doneValue}>
+                {fmtNum(quoteNum, 2)} {quoteToken.symbol}
+              </Text>
+            </View>
             <Text style={styles.doneLabel}>Price range</Text>
             <Text style={styles.doneValue}>{rangeLabel}</Text>
             {position?.minPriceQuotePerBase !== null && position?.minPriceQuotePerBase !== undefined ? (
@@ -407,9 +416,13 @@ export default function AddLiquidity() {
             <ChevronLeft size={22} color={COLORS.text} />
           </Pressable>
           <Text style={styles.title}>Add Liquidity</Text>
-          <Text style={styles.sub}>
-            {poolToken.symbol} / {quoteToken.symbol} · {getChainDisplayName(chain, availableChains)} · 0.3% fee tier
-          </Text>
+          <View style={styles.pairRow}>
+            <TokenLogo chainId={POOL_CHAIN_ID} address={poolToken.address} symbol={poolToken.symbol} size={18} />
+            <TokenLogo chainId={POOL_CHAIN_ID} address={quoteToken.address} symbol={quoteToken.symbol} size={18} />
+            <Text style={styles.sub}>
+              {poolToken.symbol} / {quoteToken.symbol} · {getChainDisplayName(chain, availableChains)} · 0.3% fee tier
+            </Text>
+          </View>
 
           {!poolChecked ? (
             <Card style={styles.noteCard}>
@@ -447,7 +460,10 @@ export default function AddLiquidity() {
                 value={baseAmount}
                 onChangeText={onBaseChange}
               />
-              <Text style={styles.amountSym}>{poolToken.symbol}</Text>
+              <View style={styles.amountSymWrap}>
+                <TokenLogo chainId={POOL_CHAIN_ID} address={poolToken.address} symbol={poolToken.symbol} size={22} />
+                <Text style={styles.amountSym}>{poolToken.symbol}</Text>
+              </View>
             </View>
             <Text style={styles.hint}>
               Balance: {baseBalance === null ? '—' : `${fmtNum(baseBalance, 4)} ${poolToken.symbol}`}
@@ -472,7 +488,10 @@ export default function AddLiquidity() {
                 value={quoteAmount}
                 onChangeText={onQuoteChange}
               />
-              <Text style={styles.amountSym}>{quoteToken.symbol}</Text>
+              <View style={styles.amountSymWrap}>
+                <TokenLogo chainId={POOL_CHAIN_ID} address={quoteToken.address} symbol={quoteToken.symbol} size={22} />
+                <Text style={styles.amountSym}>{quoteToken.symbol}</Text>
+              </View>
             </View>
             <Text style={styles.hint}>
               Balance: {quoteBalance === null ? '—' : `${fmtNum(quoteBalance, 2)} ${quoteToken.symbol}`}
@@ -545,7 +564,22 @@ export default function AddLiquidity() {
 
       <BottomSheet visible={reviewOpen} onClose={() => setReviewOpen(false)} title="Review your position">
         <View style={styles.reviewCard}>
-          <ReviewRow label="You add" value={`${fmtNum(baseNum, 4)} ${poolToken.symbol} + ${fmtNum(quoteNum, 2)} ${quoteToken.symbol}`} />
+          <ReviewRow
+            label="You add"
+            valueNode={
+              <View style={styles.reviewValueRow}>
+                <TokenLogo chainId={POOL_CHAIN_ID} address={poolToken.address} symbol={poolToken.symbol} size={18} />
+                <Text style={styles.reviewValueText}>
+                  {fmtNum(baseNum, 4)} {poolToken.symbol}
+                </Text>
+                <Text style={styles.reviewValueText}>+</Text>
+                <TokenLogo chainId={POOL_CHAIN_ID} address={quoteToken.address} symbol={quoteToken.symbol} size={18} />
+                <Text style={styles.reviewValueText}>
+                  {fmtNum(quoteNum, 2)} {quoteToken.symbol}
+                </Text>
+              </View>
+            }
+          />
           <ReviewRow label={pool ? 'Current price' : 'Starting price'} value={showPrice !== null ? `${fmtPrice(showPrice)} ${quoteToken.symbol} per ${poolToken.symbol}` : '—'} />
           <ReviewRow label="Price range" value={rangeLabel} />
           <ReviewRow label="Fee tier" value="0.3% of each swap" />
@@ -572,11 +606,11 @@ export default function AddLiquidity() {
   );
 }
 
-function ReviewRow({ label, value }: { label: string; value: string }) {
+function ReviewRow({ label, value, valueNode }: { label: string; value?: string; valueNode?: ReactNode }) {
   return (
     <View style={styles.reviewRow}>
       <Text style={styles.reviewLabel}>{label}</Text>
-      <Text style={styles.reviewValue}>{value}</Text>
+      {valueNode ?? <Text style={styles.reviewValue}>{value}</Text>}
     </View>
   );
 }
@@ -593,6 +627,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   amountSym: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
+  amountSymWrap: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   backBtn: { alignItems: 'center', alignSelf: 'flex-start', justifyContent: 'center', marginBottom: 12 },
   center: { backgroundColor: COLORS.bg, flex: 1, padding: 16 },
   centerBody: { color: COLORS.textMuted, fontSize: 14, lineHeight: 20, marginTop: 10, textAlign: 'center' },
@@ -602,6 +637,7 @@ const styles = StyleSheet.create({
   doneCard: { gap: 4, marginTop: 12 },
   doneHint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 10 },
   doneLabel: { color: COLORS.textMuted, fontSize: 11, marginTop: 8 },
+  doneTokens: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
   doneValue: { color: COLORS.text, fontSize: 14, fontWeight: '800' },
   error: { color: COLORS.red, fontSize: 13, fontWeight: '600', marginTop: 10 },
   fieldInput: {
@@ -618,6 +654,7 @@ const styles = StyleSheet.create({
   inner: { padding: 12 },
   noteCard: { backgroundColor: COLORS.mintSoft, marginTop: 12 },
   noteText: { color: COLORS.mintDark, fontSize: 12, fontWeight: '600', lineHeight: 17 },
+  pairRow: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 4 },
   pctBtn: { alignItems: 'center', backgroundColor: COLORS.bgMuted, borderRadius: 999, flex: 1, paddingVertical: 8 },
   pctBtnText: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
   pctRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
@@ -630,6 +667,8 @@ const styles = StyleSheet.create({
   reviewLabel: { color: COLORS.textOnNavyMuted, flexShrink: 0, fontSize: 12 },
   reviewRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5 },
   reviewValue: { color: '#fff', flexShrink: 1, fontSize: 12, fontWeight: '700', marginLeft: 12, textAlign: 'right' },
+  reviewValueRow: { alignItems: 'center', flexDirection: 'row', flexShrink: 1, gap: 4, justifyContent: 'flex-end', marginLeft: 12 },
+  reviewValueText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   root: { backgroundColor: COLORS.bg, flex: 1 },
   shell: { backgroundColor: COLORS.bg, flex: 1 },
   sub: { color: COLORS.textMuted, fontSize: 12, marginTop: 2 },

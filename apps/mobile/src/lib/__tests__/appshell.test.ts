@@ -25,7 +25,7 @@ function src(rel: string): string {
 const SHELL = 'src/components/AppShell.tsx';
 
 /** Tab-group screens: AppHeader only (the native tab bar already shows). */
-const TAB_SCREENS = ['src/app/(tabs)/swap.tsx', 'src/app/(tabs)/vault.tsx'];
+const TAB_SCREENS = ['src/app/(tabs)/swap.tsx', 'src/app/(tabs)/bridge.tsx', 'src/app/(tabs)/vault.tsx'];
 /** Stack screens: NO AppHeader — minimal back chevron only (own
  *  ChevronLeft, or ScreenHeader with onBack) + BottomNav. This is the
  *  rule for every stack screen since 2026-11-28 (the user asked the
@@ -77,10 +77,11 @@ describe('AppShell exports', () => {
 
   it('BottomNav has the same 5 tabs, icons, colours and height as the native tab bar', () => {
     const text = src(SHELL);
-    for (const label of ['Home', 'Swap', 'Discover', 'History', 'Settings']) {
+    for (const label of ['Home', 'Bridge', 'Discover', 'History', 'Settings']) {
       expect(text).toContain(`label: '${label}'`);
     }
-    for (const icon of ['Home', 'ArrowLeftRight', 'Compass', 'History', 'Settings as SettingsIcon']) {
+    expect(text).not.toContain("label: 'Swap'");
+    for (const icon of ['Home', 'ArrowDownUp', 'Compass', 'History', 'Settings as SettingsIcon']) {
       expect(text).toContain(icon);
     }
     expect(text).toMatch(/height:\s*60 \+ insets\.bottom/);

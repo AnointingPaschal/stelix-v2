@@ -7,21 +7,20 @@
  *  chart. The Swap button then says exactly which token is short and by
  *  how much instead of hiding the page.
  *
- *  Live quotes come from lib/swap.ts (PancakeSwap V2 on BNB, 1inch where
- *  the API key is set). When no live quote is available the page falls
+ *  Live quotes come from lib/swap.ts (on-chain quote on BNB, or the
+ *  configured quote service where its key is set). When no live quote
+ *  is available the page falls
  *  back to a price-ratio estimate that is labelled as estimated, never
  *  presented as a live quote — and execution always re-fetches a fresh
  *  live quote first. Arc swaps are not wired yet and Solana
  *  has no EVM execution path: both say so honestly instead of faking a
  *  swap. Signing happens only in the shared SignTransactionModal — there
- *  is no password field on this page. A Bridge entry below the Swap
- *  button opens the USDC bridge (Circle CCTP) for moving USDC between
- *  supported chains. */
+ *  is no password field on this page. Bridging lives on the Bridge tab. */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowDownUp, ChevronDown, Search, Settings } from 'lucide-react-native';
-import { useLocalSearchParams, router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';import { fmtNum, fmtPct, fmtPrice, fmtUsd } from '../../lib/format';
 import { minimumReceive, priceImpactPieces } from '../../lib/vault';
@@ -39,7 +38,6 @@ import {
   executeSwap,
   getSwapQuote,
   pancakeSwapPath,
-  PANCAKESWAP_V2_ROUTER,
   type SwapFeeEstimate,
   type SwapQuote,
 } from '../../lib/swap';
@@ -80,6 +78,7 @@ export default function Swap() {
   const [executing, setExecuting] = useState(false);
   const [executed, setExecuted] = useState<SignTxResult | null>(null);
   const [formError, setFormError] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [signModal, setSignModal] = useState<{ request: SignTxRequest; quote: SwapQuote } | null>(null);
 
   const fromToken: SwapToken | undefined = merged.find((t) => t.symbol === fromSymbol);
@@ -351,7 +350,7 @@ export default function Swap() {
     if (chainSwapNote) {
       setFormError(
         chain.id === 'arc'
-          ? 'Swaps are not available on Arc yet. BNB swaps are available via PancakeSwap.'
+          ? 'Swaps are not available on Arc yet.'
           : 'Swaps are not available on this network. No swap was made.',
       );
       return;
@@ -396,18 +395,11 @@ export default function Swap() {
           title: 'Confirm Swap',
           actionLabel: 'Sign & Send Swap',
           fromAddress: address,
-          toAddress: chain.id === 'bnb' ? PANCAKESWAP_V2_ROUTER : '—',
-          toLabel: chain.id === 'bnb' ? 'PancakeSwap' : 'Swap route',
           network: getChainDisplayName(chain, availableChains),
           rows: [
             { label: 'You pay', value: `${fmtNum(amt, 4)} ${fromToken.symbol}` },
             { label: 'You receive (est.)', value: `${fmtNum(q.amountOutHuman, 4)} ${toToken.symbol}` },
             { label: 'Value', value: valueUsd !== null ? fmtUsd(valueUsd) : '—' },
-            { label: 'Rate', value: `1 ${fromToken.symbol} = ${fmtPrice(rate)} ${toToken.symbol}` },
-            { label: 'Minimum received', value: `${fmtNum(q.minReceiveHuman, 4)} ${toToken.symbol}` },
-            { label: 'Price impact', value: impact ? `${(impact.impactBps / 100).toFixed(2)}%` : '—', danger: impact ? !impact.ok : false },
-            { label: 'Slippage', value: `${slippage}%` },
-            { label: 'Route', value: route },
             {
               label: 'Network fee (est.)',
               value:
@@ -415,11 +407,17 @@ export default function Swap() {
                   ? `${liveFee.feeNative} ${chain.nativeSymbol}${liveFee.feeUsd !== null ? ` (≈ ${fmtUsd(liveFee.feeUsd)})` : ''}`
                   : 'Estimated at signing',
             },
-            { label: 'Quote source', value: q.source === 'pancakeswap' ? 'PancakeSwap V2' : '1inch' },
+          ],
+          details: [
+            { label: 'Rate', value: `1 ${fromToken.symbol} = ${fmtPrice(rate)} ${toToken.symbol}` },
+            { label: 'Minimum received', value: `${fmtNum(q.minReceiveHuman, 4)} ${toToken.symbol}` },
+            { label: 'Price impact', value: impact ? `${(impact.impactBps / 100).toFixed(2)}%` : '—', danger: impact ? !impact.ok : false },
+            { label: 'Slippage', value: `${slippage}%` },
+            { label: 'Route', value: route },
           ],
           warning:
             liveFee === null && chain.id === 'bnb'
-              ? 'Network fee could not be estimated — you will see the fee before you approve the transaction.'
+              ? 'Network fee could not be estimated — a small network fee will still apply when you sign.'
               : null,
           explorerBase: chain.explorerUrl,
         },
@@ -432,9 +430,31 @@ export default function Swap() {
   }
 
   async function signSwap(password: string): Promise<SignTxResult> {
-    if (!signModal) throw new Error('No swap to sign.');
+    if (!signModal || !fromToken || !toToken) throw new Error('No swap to sign.');
+    // Fresh quote at sign time — the review quote can be older than the
+    // 5-minute execution window by the time the user finishes
+    // authenticating, and a stale quote used to fail the whole signing
+    // with a generic error. A fresh fetch that fails falls back to the
+    // review quote while it is still fresh; a stale one refuses
+    // plainly instead of signing a bad price.
+    let quote = signModal.quote;
+    try {
+      quote = await getSwapQuote({
+        chainId: chain.id,
+        fromTokenAddress: fromToken.address,
+        toTokenAddress: toToken.address,
+        amountIn: amt,
+        fromDecimals: fromToken.decimals,
+        toDecimals: toToken.decimals,
+        slippageBps: Math.round((parseFloat(slippage) || 1.5) * 100),
+      });
+    } catch {
+      if (Date.now() - quote.quotedAt > 4 * 60_000) {
+        throw new Error('This quote is out of date — get a fresh quote and try again. Nothing was sent.');
+      }
+    }
     const signer = await getSignerForChain(password, chain.id);
-    const res = await executeSwap(signer, signModal.quote, {
+    const res = await executeSwap(signer, quote, {
       fromSymbol: fromToken?.symbol,
       toSymbol: toToken?.symbol,
       amountInHuman: String(amt),
@@ -512,7 +532,7 @@ export default function Swap() {
           <View style={styles.payRow}>
             <Pressable style={styles.tokenBtn} onPress={() => setPickSide('from')}>
               {fromToken ? (
-                <TokenLogo chainId={fromToken.chainId} address={fromToken.address} symbol={fromToken.symbol} size={28} fallbackTone="light" logoUrl={fromToken.logoUrl} />
+                <TokenLogo chainId={fromToken.chainId} address={fromToken.address} symbol={fromToken.symbol} size={28} fallbackTone="light" fallback="plain" logoUrl={fromToken.logoUrl} />
               ) : null}
               <Text style={styles.tokenSymbol} numberOfLines={1}>{fromToken?.symbol ?? '—'}</Text>
               <ChevronDown size={14} color={COLORS.textMuted} />
@@ -554,7 +574,7 @@ export default function Swap() {
           <View style={styles.payRow}>
             <Pressable style={styles.tokenBtn} onPress={() => setPickSide('to')}>
               {toToken ? (
-                <TokenLogo chainId={toToken.chainId} address={toToken.address} symbol={toToken.symbol} size={28} fallbackTone="light" logoUrl={toToken.logoUrl} />
+                <TokenLogo chainId={toToken.chainId} address={toToken.address} symbol={toToken.symbol} size={28} fallbackTone="light" fallback="plain" logoUrl={toToken.logoUrl} />
               ) : null}
               <Text style={styles.tokenSymbol} numberOfLines={1}>{toToken?.symbol ?? '—'}</Text>
               <ChevronDown size={14} color={COLORS.textMuted} />
@@ -598,26 +618,7 @@ export default function Swap() {
 
         {(estimate || liveQuote) && amt > 0 ? (
           <Card style={styles.quote}>
-            <QuoteRow label="Route" value={route} />
-            <QuoteRow label="Rate" value={`1 ${fromToken?.symbol} = ${fmtPrice(rate)} ${toToken?.symbol}`} />
-            <QuoteRow
-              label="Price impact"
-              value={
-                impact === null
-                  ? '— (liquidity data unavailable)'
-                  : `${(impact.impactBps / 100).toFixed(2)}%${impact.ok ? '' : ' — too high'}`
-              }
-            />
-            <QuoteRow label="Minimum received" value={`${fmtNum(outMin, 4)} ${toToken?.symbol}`} />
-            <QuoteRow label="Slippage" value={`${slippage}%`} />
-            <QuoteRow
-              label="Stelix auto-sell fee (locks only)"
-              value={
-                adminFees.source === 'admin'
-                  ? `${adminFees.fees.autoSellFeePct}% — not charged on swaps`
-                  : '0% (locks only)'
-              }
-            />
+            <QuoteRow label="Value" value={estimate ? `≈ ${fmtUsd(estimate.usd)}` : '—'} />
             <QuoteRow
               label="Network fee (est.)"
               value={
@@ -626,11 +627,30 @@ export default function Swap() {
                   : 'Estimated at signing'
               }
             />
-            <QuoteRow label="Value" value={estimate ? `≈ ${fmtUsd(estimate.usd)}` : '—'} />
-            <QuoteRow
-              label="Quote"
-              value={liveQuote ? (liveQuote.source === 'pancakeswap' ? 'Live · PancakeSwap V2' : 'Live · 1inch') : 'Estimated from live prices'}
-            />
+            <Pressable
+              style={styles.detailsToggle}
+              onPress={() => setDetailsOpen((v) => !v)}
+              accessibilityLabel={detailsOpen ? 'Hide details' : 'Show details'}
+            >
+              <Text style={styles.detailsToggleText}>Details</Text>
+              <ChevronDown size={14} color={COLORS.textMuted} style={detailsOpen ? styles.detailsChevronOpen : undefined} />
+            </Pressable>
+            {detailsOpen ? (
+              <>
+                <QuoteRow label="Route" value={route} />
+                <QuoteRow label="Rate" value={`1 ${fromToken?.symbol} = ${fmtPrice(rate)} ${toToken?.symbol}`} />
+                <QuoteRow
+                  label="Price impact"
+                  value={
+                    impact === null
+                      ? '— (liquidity data unavailable)'
+                      : `${(impact.impactBps / 100).toFixed(2)}%${impact.ok ? '' : ' — too high'}`
+                  }
+                />
+                <QuoteRow label="Minimum received" value={`${fmtNum(outMin, 4)} ${toToken?.symbol}`} />
+                <QuoteRow label="Slippage" value={`${slippage}%`} />
+              </>
+            ) : null}
           </Card>
         ) : null}
 
@@ -654,8 +674,6 @@ export default function Swap() {
 
         <View style={styles.spacer} />
         <Btn label={btn.label} variant={btn.disabled ? 'secondary' : 'primary'} onPress={() => void review()} disabled={btn.disabled} />
-        <Btn label="Bridge USDC to another chain" variant="ghost" onPress={() => router.push('/bridge')} style={{ marginTop: 8 }} />
-        <Text style={styles.hint}>Move USDC between supported chains. USDC only — gas is paid on both chains.</Text>
 
         <BottomSheet visible={slipOpen} onClose={() => setSlipOpen(false)} title="Slippage tolerance">
           <View style={styles.slipRow}>
@@ -714,7 +732,7 @@ export default function Swap() {
                   if (!disabled) pickToken(t.symbol);
                 }}
               >
-                <TokenLogo chainId={t.chainId} address={t.address} symbol={t.symbol} size={28} fallbackTone="light" logoUrl={t.logoUrl} />
+                <TokenLogo chainId={t.chainId} address={t.address} symbol={t.symbol} size={28} fallbackTone="light" fallback="plain" logoUrl={t.logoUrl} />
                 <View style={styles.pickMid}>
                   <Text style={styles.pickName} numberOfLines={1}>
                     {t.symbol}
@@ -775,6 +793,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
+  detailsChevronOpen: { transform: [{ rotate: '180deg' }] },
+  detailsToggle: { alignItems: 'center', flexDirection: 'row', gap: 4, marginTop: 4, paddingVertical: 4 },
+  detailsToggleText: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   emptyBody: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 4 },
   flipBtn: {
     alignItems: 'center',
@@ -787,7 +808,7 @@ const styles = StyleSheet.create({
     width: 36,
   },
   flipWrap: { alignItems: 'center', marginVertical: -8, zIndex: 1 },
-  formError: { color: COLORS.red, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
+  formError: { color: COLORS.text, fontSize: 12, fontWeight: '700', lineHeight: 17, marginTop: 8 },
   head: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   headRight: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 10 },
   headSide: { width: 32 },

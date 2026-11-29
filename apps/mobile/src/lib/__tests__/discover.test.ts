@@ -7,19 +7,26 @@
 import {
   applyDiscoverFilters,
   dedupeDiscoverTokens,
+  discoverChainLabel,
   fetchAlphaPage,
   fetchDiscoverPage,
   fetchDiscoverTab,
+  fetchSmcHoldings,
   fetchTokenProfilesNew,
   formatTokenAge,
+  isSmcDaoWalletAddress,
   mapCmcAlphaListing,
   mapDexScreenerPair,
   mapGeckoPool,
+  resolveDiscoverChainId,
   resolveUpstreamChainId,
   searchTokens,
   sortDiscoverTokens,
+  sortSmcHoldings,
+  SMC_TOP_HOLDINGS_CAP,
   type DiscoverToken,
 } from '../discover';
+import { getChain } from '../chains';
 
 function token(over: Partial<DiscoverToken> = {}): DiscoverToken {
   return {
@@ -580,12 +587,14 @@ describe('BSC Alpha (CoinMarketCap listing, mocked network)', () => {
     };
   }
 
-  it('mapCmcAlphaListing maps price, change, market cap and volume, with a cmc: address and icon', () => {
+  it('mapCmcAlphaListing maps price, change, market cap and volume, with a cmc: address, BNB chain and icon', () => {
     const t = mapCmcAlphaListing(cmcListing(35491, 'M', 1800166346) as never);
     expect(t.symbol).toBe('M');
     expect(t.name).toBe('Token M');
     expect(t.address).toBe('cmc:35491');
-    expect(t.chainId).toBe('');
+    // The Alpha feed carries no per-row chain — the tab lists
+    // BNB-chain tokens, so Alpha rows resolve to 'bnb'.
+    expect(t.chainId).toBe('bnb');
     expect(t.priceUsd).toBeCloseTo(0.7817, 4);
     expect(t.change24h).toBe(-6.07);
     expect(t.change1h).toBe(0.5);
@@ -643,5 +652,218 @@ describe('BSC Alpha (CoinMarketCap listing, mocked network)', () => {
     expect(res.source).toBe('coinmarketcap');
     expect(res.tokens).toHaveLength(1);
     expect(res.tokens[0].address).toBe('cmc:35491');
+  });
+});
+
+describe('Discover chain badge — every row has a chain label', () => {
+  it('resolveDiscoverChainId keeps the chain from the upstream feed', () => {
+    expect(resolveDiscoverChainId(token({ chainId: 'arc-mainnet' }))).toBe('arc-mainnet');
+    expect(resolveDiscoverChainId(token({ chainId: 'solana' }))).toBe('solana');
+  });
+
+  it('resolveDiscoverChainId resolves a chain-less Alpha row to BNB', () => {
+    expect(resolveDiscoverChainId(token({ chainId: '', address: 'cmc:35491' }))).toBe('bnb');
+    // The mapper already resolves it, so a mapped Alpha row keeps 'bnb'.
+    const mapped = mapCmcAlphaListing(
+      { id: 35491, name: 'Token M', symbol: 'M', quotes: [{ price: 0.78 }] } as never,
+    );
+    expect(resolveDiscoverChainId(mapped)).toBe('bnb');
+  });
+
+  it('resolveDiscoverChainId never returns an empty chain', () => {
+    expect(resolveDiscoverChainId(token({ chainId: '' }))).not.toBe('');
+  });
+
+  it('discoverChainLabel is the short chain name with no network-type words', () => {
+    expect(discoverChainLabel(token({ chainId: 'bnb' }))).toBe('BNB');
+    expect(discoverChainLabel(token({ chainId: 'arc-mainnet' }))).toBe('Arc');
+    expect(discoverChainLabel(token({ chainId: '', address: 'cmc:35491' }))).toBe('BNB');
+    for (const id of ['arc-mainnet', 'bnb', 'base', 'ethereum', 'polygon', 'solana', 'plasma']) {
+      const label = discoverChainLabel(token({ chainId: id }));
+      expect(label.length).toBeGreaterThan(0);
+      expect(label).not.toMatch(/mainnet|testnet/i);
+    }
+  });
+});
+
+describe('Top SMC DAO tokens holdings (fetchSmcHoldings, mocked network)', () => {
+  const WALLET = '0x1111111111111111111111111111111111111111';
+  const STX = '0x430e57ed7487d606b2ABe1ca08aa3D6d62141ad9';
+  const WBNB = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
+  const BNB_WEI_011 = `0x${(110000000000000000n).toString(16)}`; // 0.11 BNB
+
+  /** Stubbed multi-chain fetch: Arc token list + native balance,
+   *  BNB native balance + stablecoin checks via RPC, DexScreener
+   *  prices for WBNB ($600) and STX ($0.10). No real network. */
+  function smcFetch(opts: {
+    arcTokens?: unknown[];
+    arcNativeWei?: string;
+    bnbNativeHex?: string;
+    plasmaNativeHex?: string;
+  } = {}) {
+    const arcTokens = opts.arcTokens ?? [];
+    const arcNativeWei = opts.arcNativeWei ?? '0';
+    const bnbNativeHex = opts.bnbNativeHex ?? '0x0';
+    const plasmaNativeHex = opts.plasmaNativeHex ?? '0x0';
+    return async (url: string, init?: RequestInit) => {
+      if (url.includes('explorer.arc.io') && url.includes('token-balances')) {
+        return { ok: true, status: 200, json: async () => arcTokens } as Response;
+      }
+      if (url.includes('explorer.arc.io') && url.includes('/api/v2/addresses/')) {
+        return { ok: true, status: 200, json: async () => ({ coin_balance: arcNativeWei }) } as Response;
+      }
+      if (url.includes('bsc-dataseed') || url.includes('rpc.plasma.to')) {
+        const body =
+          typeof init?.body === 'string' ? (JSON.parse(init.body) as { method?: string }) : {};
+        const result =
+          body.method === 'eth_getBalance'
+            ? url.includes('plasma') ? plasmaNativeHex : bnbNativeHex
+            : '0x0';
+        return { ok: true, status: 200, json: async () => ({ result }) } as Response;
+      }
+      if (url.includes('api.dexscreener.com/latest/dex/tokens/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            pairs: [
+              {
+                chainId: 'bsc',
+                dexId: 'pancakeswap_v2',
+                baseToken: { symbol: 'WBNB', name: 'Wrapped BNB', address: WBNB },
+                priceUsd: '600',
+                liquidity: { usd: 1000000 },
+              },
+              {
+                chainId: 'arc',
+                dexId: 'uniswap',
+                baseToken: { symbol: 'STX', name: 'STX', address: STX },
+                priceUsd: '0.10',
+                liquidity: { usd: 5000 },
+              },
+            ],
+          }),
+        } as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    };
+  }
+
+  function arcToken(address: string, symbol: string, rawValue: string) {
+    return {
+      token: { address, symbol, name: symbol, decimals: '18' },
+      value: rawValue,
+    };
+  }
+
+  it('isSmcDaoWalletAddress accepts only a well-formed 0x address', () => {
+    expect(isSmcDaoWalletAddress(WALLET)).toBe(true);
+    expect(isSmcDaoWalletAddress('')).toBe(false);
+    expect(isSmcDaoWalletAddress('not-an-address')).toBe(false);
+    expect(isSmcDaoWalletAddress('0x1234')).toBe(false);
+    expect(isSmcDaoWalletAddress(null)).toBe(false);
+    expect(isSmcDaoWalletAddress(undefined)).toBe(false);
+  });
+
+  it('sortSmcHoldings orders by value, holdings with no price last', () => {
+    const sorted = sortSmcHoldings([
+      token({ symbol: 'NOPRICE', holdingValueUsd: null, balanceAmount: 5 }),
+      token({ symbol: 'SMALL', holdingValueUsd: 10, balanceAmount: 1 }),
+      token({ symbol: 'BIG', holdingValueUsd: 100, balanceAmount: 2 }),
+    ]);
+    expect(sorted.map((t) => t.symbol)).toEqual(['BIG', 'SMALL', 'NOPRICE']);
+  });
+
+  it('a BNB-only holding like the real wallet shows as one BNB row with its value', async () => {
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('bnb'), getChain('arc-mainnet')],
+      fetchImpl: smcFetch({ bnbNativeHex: BNB_WEI_011 }) as never,
+    });
+    expect(res.error).toBeNull();
+    expect(res.tokens).toHaveLength(1);
+    const row = res.tokens[0];
+    expect(row.symbol).toBe('BNB');
+    expect(row.chainId).toBe('bnb');
+    expect(row.balanceAmount).toBeCloseTo(0.11, 10);
+    expect(row.holdingValueUsd).toBeCloseTo(66, 6);
+    // The row carries the chain badge, like every Discover row.
+    expect(discoverChainLabel(row)).toBe('BNB');
+  });
+
+  it('multi-chain holdings sort by value, top first, each with its chain badge', async () => {
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('bnb'), getChain('arc-mainnet')],
+      fetchImpl: smcFetch({
+        arcTokens: [arcToken(STX, 'STX', (1000n * 10n ** 18n).toString())],
+        bnbNativeHex: BNB_WEI_011,
+      }) as never,
+    });
+    expect(res.error).toBeNull();
+    expect(res.tokens.map((t) => t.symbol)).toEqual(['STX', 'BNB']);
+    expect(res.tokens[0].holdingValueUsd).toBeCloseTo(100, 6);
+    expect(res.tokens[1].holdingValueUsd).toBeCloseTo(66, 6);
+    expect(discoverChainLabel(res.tokens[0])).toBe('Arc');
+    expect(discoverChainLabel(res.tokens[1])).toBe('BNB');
+  });
+
+  it('a native holding on a chain with no wrapped twin shows its balance with no price', async () => {
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('plasma')],
+      fetchImpl: smcFetch({ plasmaNativeHex: `0x${(2500000000000000000n).toString(16)}` }) as never,
+    });
+    expect(res.error).toBeNull();
+    expect(res.tokens).toHaveLength(1);
+    expect(res.tokens[0].symbol).toBe('XPL');
+    expect(res.tokens[0].address).toBe('native:plasma');
+    expect(res.tokens[0].balanceAmount).toBeCloseTo(2.5, 10);
+    expect(res.tokens[0].holdingValueUsd).toBeNull();
+  });
+
+  it('caps the list at SMC_TOP_HOLDINGS_CAP (20)', async () => {
+    expect(SMC_TOP_HOLDINGS_CAP).toBe(20);
+    const many = Array.from({ length: 25 }, (_, i) =>
+      arcToken(`0x${(i + 1).toString(16).padStart(40, '0')}`, `T${i}`, (10n ** 18n).toString()),
+    );
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('arc-mainnet')],
+      fetchImpl: smcFetch({ arcTokens: many }) as never,
+    });
+    expect(res.error).toBeNull();
+    expect(res.tokens).toHaveLength(20);
+  });
+
+  it('a wallet with no holdings on any chain returns empty with no error', async () => {
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('bnb'), getChain('arc-mainnet')],
+      fetchImpl: smcFetch() as never,
+    });
+    expect(res.tokens).toHaveLength(0);
+    expect(res.error).toBeNull();
+  });
+
+  it('an unset or malformed address returns empty with no error — never a failure', async () => {
+    for (const bad of ['', 'not-an-address', '0x1234']) {
+      const res = await fetchSmcHoldings(bad, { fetchImpl: smcFetch() as never });
+      expect(res.tokens).toHaveLength(0);
+      expect(res.error).toBeNull();
+    }
+  });
+
+  it('every chain failing reports unavailable, never fabricated rows', async () => {
+    const failing = async () => ({ ok: false, status: 500, json: async () => ({}) }) as Response;
+    const res = await fetchSmcHoldings(WALLET, {
+      chains: [getChain('bnb'), getChain('arc-mainnet')],
+      fetchImpl: failing as never,
+    });
+    expect(res.tokens).toHaveLength(0);
+    expect(res.source).toBe('unavailable');
+    expect(res.error).toMatch(/unavailable/i);
+  });
+
+  it('fetchDiscoverPage routes the smc tab away from the GeckoTerminal page path', async () => {
+    const res = await fetchDiscoverPage('smc', 'all', 1, smcFetch() as never);
+    expect(res.tokens).toHaveLength(0);
+    expect(res.hasMore).toBe(false);
+    expect(res.error).toBeNull();
   });
 });

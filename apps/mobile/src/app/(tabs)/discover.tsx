@@ -1,8 +1,9 @@
 /** Screen 11 — Discover: a full DEX browser (DexScreener-style).
  *
- * Tabs: Trending / Gainers / New Pairs / BSC Alpha, plus a chain
- * filter (All, Arc, BNB, Base, Ethereum, Polygon, Solana, Plasma —
- * derived from USABLE_CHAINS, so coming-soon chains never appear).
+ * Tabs, in order: BSC Alpha / Trending / Gainers / New Pairs /
+ * Top SMC DAO tokens, plus a chain filter (All, Arc, BNB, Base,
+ * Ethereum, Polygon, Solana, Plasma — derived from USABLE_CHAINS, so
+ * coming-soon chains never appear). BSC Alpha is the first tab.
  * Data is LIVE: GeckoTerminal trending pools PER NETWORK
  * (Trending/Gainers — same feed, ranked differently) and new pools
  * per network (New Pairs), DexScreener search for symbol/name/address,
@@ -11,10 +12,19 @@
  * when a primary feed fails. BSC Alpha reads CoinMarketCap's public
  * listing API filtered to the binance-alpha tag (see lib/discover.ts
  * fetchAlphaPage) — live prices, 24h change, market cap and volume,
- * paged 100 at a time. The Alpha feed carries no chain or contract
- * address, so its rows show the CoinMarketCap icon, ignore the chain
- * filter, and do not open a token detail page; the search box filters
- * the loaded Alpha pages client-side.
+ * paged 100 at a time. The Alpha feed carries no per-row chain or
+ * contract address, so its rows resolve their chain to BNB, show the
+ * CoinMarketCap icon, ignore the chain filter, and do not open a
+ * token detail page; the search box filters the loaded Alpha pages
+ * client-side. The Top SMC DAO tokens tab shows the top holdings of
+ * one wallet address served by the sync (see lib/discover.ts
+ * fetchSmcHoldings) — the address itself is never shown; when none
+ * is set the tab shows a plain empty state, never an error. Its rows
+ * are sorted by holding value and show the holding, not market stats.
+ *
+ * Every row shows a small chain badge beside the token (chain icon +
+ * short chain name, DexScreener-style) — no row is ever shown without
+ * a chain label. No token counts are shown anywhere on this screen.
  *
  * Infinite scroll: page 1 loads on tab / chain / search change, then
  * the next per-network page is fetched as the user scrolls near the
@@ -35,25 +45,31 @@
  * No auto-refresh polling (GeckoTerminal free tier is 30 calls/min) —
  * the user refreshes manually. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image, KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
-import { Flame, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TrendingUp, X } from 'lucide-react-native';
+import { Flame, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TrendingUp, Wallet, X } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { fmtPct, fmtPrice } from '../../lib/format';
 import {
   DISCOVER_CHAINS,
   applyDiscoverFilters,
   dedupeDiscoverTokens,
+  discoverChainLabel,
   fetchDiscoverPage,
+  fetchSmcHoldings,
   formatTokenAge,
+  isSmcDaoWalletAddress,
   prettyDexId,
+  resolveDiscoverChainId,
   searchTokens,
   sortDiscoverTokens,
+  sortSmcHoldings,
   type DiscoverSort,
   type DiscoverTab,
   type DiscoverToken,
 } from '../../lib/discover';
+import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { tokenDetailRoute } from '../../lib/tokenResolve';
 import { useApp } from '../../store/AppContext';
 import { registryHiddenKeys } from '../../lib/adminSync';
@@ -63,17 +79,21 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
 
 const TABS: { key: DiscoverTab; label: string; icon: React.ReactNode }[] = [
+  { key: 'alpha', label: 'BSC Alpha', icon: <Star size={14} color={COLORS.textMuted} /> },
   { key: 'trending', label: 'Trending', icon: <Flame size={14} color={COLORS.amber} /> },
   { key: 'gainers', label: 'Gainers', icon: <TrendingUp size={14} color={COLORS.textMuted} /> },
   { key: 'new', label: 'New Pairs', icon: <Sparkles size={14} color={COLORS.textMuted} /> },
-  { key: 'alpha', label: 'BSC Alpha', icon: <Star size={14} color={COLORS.textMuted} /> },
+  { key: 'smc', label: 'Top SMC DAO tokens', icon: <Wallet size={14} color={COLORS.textMuted} /> },
 ];
 
 const TAB_DEFAULT_SORT: Record<DiscoverTab, DiscoverSort> = {
+  alpha: 'marketcap',
   trending: 'trending',
   gainers: 'gainers',
   new: 'newest',
-  alpha: 'marketcap',
+  // Holdings sort by holding value, not market cap — the screen
+  // sorts them directly with sortSmcHoldings (see `visible`).
+  smc: 'marketcap',
 };
 
 const SORTS: { key: DiscoverSort; label: string }[] = [
@@ -132,9 +152,18 @@ function DiscoverSkeletonRows({ count = 8 }: { count?: number }) {
   );
 }
 
+/** Whole-token balance for a holdings row: "1,234.56" / "0.0042" —
+ *  compact enough for the stats line, exact enough to be useful. */
+function fmtHoldingAmount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (n >= 1) return n.toFixed(2);
+  return n.toFixed(4);
+}
+
 export default function Discover() {
-  const { address: walletAddress, adminTokens } = useApp();
-  const [tab, setTab] = useState<DiscoverTab>('trending');
+  const { address: walletAddress, adminTokens, availableChains, smcDaoWallet } = useApp();
+  const [tab, setTab] = useState<DiscoverTab>('alpha');
   const [chainFilter, setChainFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -182,17 +211,20 @@ export default function Discover() {
   const isWide = width >= 768;
 
   /** Page 1 load (tab / chain / search change, manual refresh).
-   *  Search is not paged — it uses the DexScreener search path. */
+   *  Search is not paged — it uses the DexScreener search path.
+   *  The holdings tab has its own fetcher (fetchSmcHoldings): with no
+   *  address set it shows the plain empty state, never an error. */
   const load = useCallback(async (tabV: DiscoverTab, chainV: string, q: string) => {
     const id = ++reqId.current;
     setLoading(true);
     setLoadingMore(false);
     setError(null);
     try {
-      // Alpha has no server-side search — the typed query filters the
-      // loaded Alpha pages client-side (see `visible`), so it loads
-      // the tab feed here like any other non-search load.
-      const searching = q.trim() !== '' && tabV !== 'alpha';
+      // Alpha and the holdings tab have no server-side search — the
+      // typed query filters the loaded rows client-side (see
+      // `visible`), so they load their tab feed here like any other
+      // non-search load.
+      const searching = q.trim() !== '' && tabV !== 'alpha' && tabV !== 'smc';
       if (searching) {
         const res = await searchTokens(q.trim());
         if (id !== reqId.current) return; // a newer load superseded this one
@@ -202,6 +234,30 @@ export default function Discover() {
         setUpdatedAt(res.updatedAt);
         pageRef.current = 1;
         hasMoreRef.current = false; // search results are a single page
+      } else if (tabV === 'smc') {
+        // No address set: plain empty state — not an error, and no
+        // fetch is attempted.
+        if (!isSmcDaoWalletAddress(smcDaoWallet)) {
+          if (id !== reqId.current) return;
+          setTokens([]);
+          setSource(null);
+          setError(null);
+          setUpdatedAt(null);
+          pageRef.current = 1;
+          hasMoreRef.current = false; // holdings are a single fetch
+        } else {
+          const res = await fetchSmcHoldings(smcDaoWallet, {
+            chains: availableChains,
+            registryTokens: adminTokens,
+          });
+          if (id !== reqId.current) return; // a newer load superseded this one
+          setTokens(res.tokens);
+          setSource(res.source);
+          setError(res.error);
+          setUpdatedAt(res.updatedAt);
+          pageRef.current = 1;
+          hasMoreRef.current = false; // holdings are a single fetch
+        }
       } else {
         const res = await fetchDiscoverPage(tabV, chainV === 'all' ? 'all' : chainV, 1);
         if (id !== reqId.current) return; // a newer load superseded this one
@@ -221,7 +277,7 @@ export default function Discover() {
     } finally {
       if (id === reqId.current) setLoading(false);
     }
-  }, []);
+  }, [smcDaoWallet, availableChains, adminTokens]);
 
   /** Append the next page when the user scrolls near the bottom.
    *  Guarded by refs so a stale onScroll closure cannot double-fetch;
@@ -291,10 +347,21 @@ export default function Discover() {
   }, [minLiq, minVol, minMc, maxAgeMs, newOnly, dexFilter]);
 
   const visible = useMemo(() => {
+    if (tab === 'smc') {
+      // Holdings span every active chain, so the chain filter and
+      // the advanced filters do not apply — only the typed search
+      // (client-side, over the loaded holdings) and the value sort.
+      const q = (debouncedQuery || '').trim().toLowerCase();
+      const filtered = q
+        ? tokens.filter((t) => `${t.symbol} ${t.name} ${t.address}`.toLowerCase().includes(q))
+        : tokens;
+      return sortSmcHoldings(filtered);
+    }
     if (tab === 'alpha') {
-      // The Alpha feed carries no chain, DEX or pair data, so the chain
+      // The Alpha feed carries no DEX or pair data, so the chain
       // filter and the advanced filters do not apply here — only the
       // typed search (client-side, over the loaded pages) and the sort.
+      // (Alpha rows resolve their chain to BNB in the lib.)
       const q = (debouncedQuery || '').trim().toLowerCase();
       const filtered = q
         ? tokens.filter((t) => `${t.symbol} ${t.name}`.toLowerCase().includes(q))
@@ -318,7 +385,7 @@ export default function Discover() {
   const showsFdvMc = useMemo(() => visible.some((t) => t.marketCapSource === 'fdv'), [visible]);
 
   const tabTitle =
-    tab === 'trending' ? 'Trending' : tab === 'gainers' ? 'Gainers' : tab === 'alpha' ? 'BSC Alpha' : 'New Pairs';
+    tab === 'trending' ? 'Trending' : tab === 'gainers' ? 'Gainers' : tab === 'alpha' ? 'BSC Alpha' : tab === 'smc' ? 'Top SMC DAO tokens' : 'New Pairs';
   const tabSub =
     tab === 'trending'
       ? 'Most active DEX pools right now'
@@ -326,7 +393,9 @@ export default function Discover() {
         ? 'Biggest 24h movers'
         : tab === 'alpha'
           ? 'Tokens listed on BSC Alpha'
-          : 'Newest pairs listed on DEXes';
+          : tab === 'smc'
+            ? 'Largest holdings by value'
+            : 'Newest pairs listed on DEXes';
 
   const changeTab = (next: DiscoverTab) => {
     setTab(next);
@@ -353,24 +422,32 @@ export default function Discover() {
       : DISCOVER_CHAINS.find((c) => c.id === chainFilter)?.label ?? chainFilter;
   const emptyTitle = debouncedQuery
     ? 'No tokens match that search'
-    : activeFilterCount > 0 || error
-      ? 'No tokens found'
-      : tab === 'new'
-        ? 'No new pairs here yet'
-        : 'No trending tokens here';
+    : tab === 'smc' && !isSmcDaoWalletAddress(smcDaoWallet)
+      ? 'No top holdings to show yet'
+      : tab === 'smc'
+        ? 'No holdings yet'
+        : activeFilterCount > 0 || error
+          ? 'No tokens found'
+          : tab === 'new'
+            ? 'No new pairs here yet'
+            : 'No trending tokens here';
   const emptyBody = debouncedQuery
     ? 'Try a different symbol or name.'
-    : activeFilterCount > 0
-      ? 'Try loosening the filters — nothing in this list passes them.'
-      : error
-        ? 'Tokens will appear here once the live feed returns data.'
-        : tab === 'new'
-          ? chainLabel
-            ? `No new pairs on ${chainLabel} yet — nothing has launched here recently.`
-            : 'No new pairs yet — nothing has launched here recently.'
-          : chainLabel
-            ? `No trending tokens on ${chainLabel} right now — trading here is still quiet. Try All chains, or check New Pairs.`
-            : 'No trending tokens right now — trading is still quiet. Try New Pairs.';
+    : tab === 'smc' && !isSmcDaoWalletAddress(smcDaoWallet)
+      ? 'Top holdings will appear here once they are available.'
+      : tab === 'smc'
+        ? 'Nothing is held here yet — check back later.'
+        : activeFilterCount > 0
+          ? 'Try loosening the filters — nothing in this list passes them.'
+          : error
+            ? 'Tokens will appear here once the live feed returns data.'
+            : tab === 'new'
+              ? chainLabel
+                ? `No new pairs on ${chainLabel} yet — nothing has launched here recently.`
+                : 'No new pairs yet — nothing has launched here recently.'
+              : chainLabel
+                ? `No trending tokens on ${chainLabel} right now — trading here is still quiet. Try All chains, or check New Pairs.`
+                : 'No trending tokens right now — trading is still quiet. Try New Pairs.';
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
@@ -421,7 +498,7 @@ export default function Discover() {
           ))}
         </View>
 
-        {tab !== 'alpha' ? (
+        {tab !== 'alpha' && tab !== 'smc' ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsInner}>
             <Pressable
               style={[styles.chip, chainFilter === 'all' && styles.chipOn]}
@@ -449,9 +526,6 @@ export default function Discover() {
             <Text style={styles.blockTitle}>{tabTitle}</Text>
             <Text style={styles.blockSub}>{tabSub}</Text>
           </View>
-          <View style={styles.countPill}>
-            <Text style={styles.countText}>{visible.length} tokens</Text>
-          </View>
         </View>
 
         <View style={styles.searchWrap}>
@@ -472,6 +546,9 @@ export default function Discover() {
           ) : null}
         </View>
 
+        {/* Holdings are already sorted by value and span every chain,
+            so the sort chips and filters do not apply to this tab. */}
+        {tab !== 'smc' ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsInner}>
           {SORTS.map((s) => {
             const active = (sort ?? TAB_DEFAULT_SORT[tab]) === s.key;
@@ -493,8 +570,9 @@ export default function Discover() {
             </Pressable>
           ) : null}
         </ScrollView>
+        ) : null}
 
-        {filtersOpen && tab !== 'alpha' ? (
+        {filtersOpen && tab !== 'alpha' && tab !== 'smc' ? (
           <View style={styles.filterPanel}>
             <Text style={styles.filterLabel}>Minimums (USD)</Text>
             <View style={styles.filterRow}>
@@ -599,15 +677,24 @@ export default function Discover() {
         ) : visible.length === 0 ? (
           <EmptyState title={emptyTitle} body={emptyBody} />
         ) : (
-          visible.map((t, i) => (
+          visible.map((t, i) => {
+            // Chain badge beside the token (DexScreener-style): the
+            // resolved chain — upstream chain when the feed carries
+            // one, BNB for Alpha rows — never blank.
+            const rowChainId = resolveDiscoverChainId(t);
+            const rowChainLabel = discoverChainLabel(t, availableChains);
+            const rowChainLogoUrl = trustWalletNativeLogoUrl(rowChainId);
+            return (
             <Pressable
               key={`${t.chainId}:${t.address}`}
               style={styles.row}
               onPress={() => {
                 // Alpha rows come from the CoinMarketCap list feed, which
-                // carries no chain or contract address — there is no
-                // token detail page to open for them.
-                if (t.address.startsWith('cmc:')) return;
+                // carries no contract address — there is no token detail
+                // page to open for them. Native rows on a chain with no
+                // wrapped twin carry a `native:` address, not a
+                // contract — same treatment.
+                if (t.address.startsWith('cmc:') || t.address.startsWith('native:')) return;
                 router.push(tokenDetailRoute({ symbol: t.symbol, address: t.address, chainId: t.chainId }));
               }}
             >
@@ -618,12 +705,19 @@ export default function Discover() {
                   <Text style={styles.name} numberOfLines={1}>
                     {t.symbol}
                   </Text>
+                  <View style={styles.chainBadge} accessibilityLabel={`On ${rowChainLabel}`}>
+                    {rowChainLogoUrl ? (
+                      <Image source={{ uri: rowChainLogoUrl }} style={styles.chainBadgeIcon} />
+                    ) : null}
+                    <Text style={styles.chainBadgeText} numberOfLines={1}>{rowChainLabel}</Text>
+                  </View>
                   <Text style={[styles.cell, styles.cellRight]} numberOfLines={1}>{t.priceUsd === null ? '—' : fmtPrice(t.priceUsd)}</Text>
                 </View>
                 <View style={styles.line}>
                   <Text style={styles.sub} numberOfLines={1}>
-                    {t.name && t.name !== t.symbol ? `${t.name} · ` : ''}
-                    {prettyDexId(t.dexId)} · {formatTokenAge(t.pairCreatedAt)}
+                    {tab === 'smc'
+                      ? t.name || '—'
+                      : `${t.name && t.name !== t.symbol ? `${t.name} · ` : ''}${prettyDexId(t.dexId)} · ${formatTokenAge(t.pairCreatedAt)}`}
                   </Text>
                   <Text
                     style={[
@@ -640,11 +734,14 @@ export default function Discover() {
                   </Text>
                 </View>
                 <Text style={styles.stats} numberOfLines={1}>
-                  MC {compactUsd(t.marketCap)} · Vol {compactUsd(t.volume24h)} · Liq {compactUsd(t.liquidityUsd)}
+                  {tab === 'smc'
+                    ? `Holding ${t.holdingValueUsd === null || t.holdingValueUsd === undefined ? '—' : compactUsd(t.holdingValueUsd)} · ${t.balanceAmount === null || t.balanceAmount === undefined ? '—' : `${fmtHoldingAmount(t.balanceAmount)} ${t.symbol}`}`
+                    : `MC ${compactUsd(t.marketCap)} · Vol ${compactUsd(t.volume24h)} · Liq ${compactUsd(t.liquidityUsd)}`}
                 </Text>
               </View>
             </Pressable>
-          ))
+            );
+          })
         )}
         {loadingMore ? <DiscoverSkeletonRows count={4} /> : null}
         {showsFdvMc ? (
@@ -670,6 +767,18 @@ const styles = StyleSheet.create({
   blockTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800' },
   cell: { color: COLORS.text, flexShrink: 0, fontSize: 12, fontWeight: '700' },
   cellRight: { textAlign: 'right' },
+  chainBadge: {
+    alignItems: 'center',
+    backgroundColor: COLORS.bgMuted,
+    borderRadius: 999,
+    flexDirection: 'row',
+    flexShrink: 0,
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  chainBadgeIcon: { borderRadius: 6, height: 12, width: 12 },
+  chainBadgeText: { color: COLORS.textMuted, fontSize: 10, fontWeight: '700' },
   chip: {
     alignItems: 'center',
     backgroundColor: COLORS.bgMuted,
@@ -686,8 +795,6 @@ const styles = StyleSheet.create({
   chipsInner: { gap: 6, paddingRight: 4 },
   clearBtn: { alignSelf: 'flex-start', marginTop: 10 },
   clearBtnText: { color: COLORS.red, fontSize: 12, fontWeight: '700' },
-  countPill: { backgroundColor: COLORS.amberSoft, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4 },
-  countText: { color: '#B45309', fontSize: 11, fontWeight: '700' },
   error: { color: COLORS.red, fontSize: 12, lineHeight: 17, marginTop: 10 },
   filterChip: { gap: 5 },
   filterField: { flex: 1 },

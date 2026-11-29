@@ -23,6 +23,7 @@ import { fetchBalances, type TokenBalance } from '../lib/balances';
 import { isValidEvmAddress } from '../lib/wallet';
 import { fmtNum, fmtUsd } from '../lib/format';
 import { Btn, Card, Chip, EmptyState, RiskNote, ScreenHeader, Skeleton, centeredContent } from '../components/ui';
+import { TokenLogo } from '../components/TokenLogo';
 
 export default function CircleWalletScreen() {
   const insets = useSafeAreaInsets();
@@ -260,7 +261,10 @@ export default function CircleWalletScreen() {
             This wallet cannot sell automatically. To sell automatically when a price target is hit, lock your
             tokens in the Vault — locking is not available on Arc yet.
           </Text>
-          <Text style={styles.cardBody}>Network: {getChainDisplayName(arc)}</Text>
+          <View style={styles.networkRow}>
+            <TokenLogo chainId={arc.id} address="" symbol={arc.nativeSymbol} size={20} fallbackTone="light" />
+            <Text style={styles.cardBody}>Network: {getChainDisplayName(arc)}</Text>
+          </View>
         </Card>
 
         <RiskNote text="Stelix cannot recover your PIN. Crypto prices can fall as well as rise. Only send funds you understand the risks of holding." />
@@ -285,6 +289,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 32,
   },
+  networkRow: { alignItems: 'center', flexDirection: 'row', gap: 6, marginTop: 2 },
   inner: { padding: 16 },
   input: {
     borderColor: COLORS.border,

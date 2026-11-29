@@ -91,8 +91,8 @@ describe('keyboard UX: BottomSheet lifts above the keyboard', () => {
     expect(sheet).toBeGreaterThan(backdrop);
   });
 
-  it('SignTransactionModal password input uses the Go key to sign', () => {
-    const text = src('src/components/SignTransactionModal.tsx');
+  it('AuthModal password input uses the Go key to sign', () => {
+    const text = src('src/components/AuthModal.tsx');
     expect(text).toContain('returnKeyType="go"');
     expect(text).toContain('<BottomSheet');
   });

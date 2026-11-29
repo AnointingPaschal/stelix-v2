@@ -19,6 +19,7 @@ import { EVM_NATIVE_RPC_DECIMALS, getChain } from './chains';
 import { getProvider, ERC20_MIN_ABI } from './balances';
 import { isValidEvmAddress } from './wallet';
 import { recordBroadcastTx } from './localHistory';
+import { waitForReceipt } from './signing';
 
 export interface SendRequest {
   chainId: string;
@@ -40,6 +41,15 @@ export interface SendEstimate {
   feeRaw: bigint;
   /** Fee in USD when a price is supplied, else null. */
   feeUsd: number | null;
+  /**
+   * True when the live RPC estimate failed and the fee was priced from
+   * a fixed gas budget instead (21,000 native / 65,000 token). The gas
+   * price is still live; only the gas limit is a budget. A failed
+   * estimate must never block the send — the flow proceeds with this
+   * honest estimate and the signing step still fails plainly if the
+   * chain really cannot take the transaction.
+   */
+  fallback: boolean;
 }
 
 export interface SendResult {
@@ -96,9 +106,12 @@ function buildTx(
   return { to: req.tokenAddress, value: 0n, data: iface.encodeFunctionData('transfer', [req.to, amountRaw]) };
 }
 
-/** Live gas estimate for a send. Throws SendValidationError on bad input,
- *  otherwise the provider's own estimate error (e.g. insufficient funds
- *  for gas) is surfaced as-is. */
+/** Live gas estimate for a send. Throws SendValidationError on bad input.
+ *  A failed RPC estimate no longer throws: the fee is priced from a
+ *  fixed gas budget (21,000 native / 65,000 token) times the live gas
+ *  price, flagged `fallback`. Only a gas price the RPC will not give
+ *  at all returns null via the caller — the review screen proceeds
+ *  with "Estimated at signing" instead of blocking the send. */
 export async function estimateSendFee(
   req: SendRequest,
   fromAddress: string,
@@ -109,18 +122,27 @@ export async function estimateSendFee(
   const chain = getChain(req.chainId);
   const provider = providerOverride ?? getProvider(chain);
   const tx = buildTx(req, amountRaw);
-  const [gasLimit, feeData] = await Promise.all([
-    provider.estimateGas({ ...tx, from: fromAddress }),
-    provider.getFeeData(),
-  ]);
+  const feeData = await provider.getFeeData();
   const gasPrice = feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n;
+  if (gasPrice === 0n) throw new Error('The network fee could not be estimated right now.');
+  let gasLimit: bigint;
+  let fallback = false;
+  try {
+    gasLimit = await provider.estimateGas({ ...tx, from: fromAddress });
+  } catch {
+    // e.g. an RPC that cannot simulate the call. A budget, not a
+    // block: the signing step still fails plainly if the tx itself
+    // cannot go through.
+    gasLimit = req.tokenAddress ? 65_000n : 21_000n;
+    fallback = true;
+  }
   const feeRaw = gasLimit * gasPrice;
   // Gas is priced in wei, always 18 decimals — never nativeDecimals
   // (6 on Arc would inflate the displayed fee by 10^12).
   const feeNative = ethers.formatUnits(feeRaw, EVM_NATIVE_RPC_DECIMALS);
   const feeUsd =
     nativePriceUsd !== null ? Number(feeNative) * nativePriceUsd : null;
-  return { gasLimit, feeNative, feeRaw, feeUsd };
+  return { gasLimit, feeNative, feeRaw, feeUsd, fallback };
 }
 
 /** Send a real signed transfer and wait for it to be mined.
@@ -173,7 +195,9 @@ export async function sendToken(
     to: req.to,
     timestamp: Date.now(),
   });
-  const receipt = await sent.wait();
+  // A mined-but-reverted send is a failure, even though there is a
+  // hash. Never report it as a completed send.
+  const receipt = await waitForReceipt(sent, 'The send did not go through — nothing was sent. Try again.');
   return {
     hash: receipt?.hash ?? sent.hash,
     blockNumber: receipt?.blockNumber ?? null,

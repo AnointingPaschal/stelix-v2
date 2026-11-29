@@ -21,6 +21,11 @@ export interface NetworkPickerOption {
   disabled: boolean;
   /** Badge text for disabled rows, undefined for usable rows. */
   badge?: string;
+  /** Chain-logo identity for the row: the chain's native asset logo
+   *  (TokenLogo with address ''), so every picker row shows its
+   *  chain logo beside the name, never text alone. */
+  logoChainId: string;
+  logoSymbol: string;
 }
 
 /** Build the picker rows for a chain list. `currentId` is the active
@@ -43,6 +48,8 @@ export function buildNetworkOptions(chains: ChainConfig[], currentId: string): N
         selected,
         disabled: !usable,
         badge: usable ? undefined : 'Coming soon',
+        logoChainId: c.id,
+        logoSymbol: c.nativeSymbol,
       };
     });
 }

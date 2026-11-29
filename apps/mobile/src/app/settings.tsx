@@ -15,19 +15,28 @@
  *
  *  Every detail/update opens as a half-screen BottomSheet modal (see
  *  components/ui.tsx), never as a separate screen and never as an
- *  inline expanding card: Auto-Lock Timer (OptionSheet), Change
- *  Password, Export Secrets, Address Book, Notifications, About.
- *  Biometric Auth stays an inline toggle; Clear Saved Images stays a one-tap
- *  action with an inline confirmation.
+ *  inline expanding card: Auto-Lock Timer, Change Password, Export
+ *  Secrets, Address Book, Notifications, About, Delete Wallet.
+ *  Biometric Auth stays an inline toggle.
  *
  *  Every row does something real — no Alert.alert anywhere (it is a
  *  no-op on web):
  *  - Address Book is a real saved-address list (see lib/addressBook.ts),
- *    also used by the Send screen's recipient picker.
- *  - Clear Saved Images really clears the token-logo cache (lib/tokenLogos.ts
- *    clearLogoCache) and confirms inline.
- *  - About opens in a sheet. Password change / wipe confirm inline
- *    inside their sheet / card. */
+ *    also used by the Send screen's recipient picker. Contacts can be
+ *    added, edited (tap the pencil) and deleted.
+ *  - Notifications shows the same stored + lock-derived alerts as the
+ *    Notifications screen; Push notifications is wired to the push
+ *    system (lib/pushNotifications.ts): turning it on asks the phone
+ *    permission first and registers this device, turning it off
+ *    unregisters it.
+ *  - About is a full overview of what Stelix does, in plain language.
+ *  - Delete Wallet removes one wallet from this device after the app
+ *    password or biometric check (see lib/deleteWallet.ts for its
+ *    local-data cleanup). Money is never moved — the recovery phrase
+ *    brings the wallet back any time.
+ *  - Wipe Wallet Environment (below) removes every wallet from the
+ *    device. Password change / wipe confirm inline inside their sheet
+ *    / card. */
 import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { router, useSegments } from 'expo-router';
@@ -43,6 +52,7 @@ import {
   KeyRound,
   Lock,
   Paintbrush,
+  Pencil,
   Timer,
   Trash2,
   X,
@@ -50,18 +60,22 @@ import {
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { getChainDisplayName } from '../lib/chains';
-import { changePassword, clearBiometricSessionPassword, exportSecret, wipeWallet } from '../lib/wallet';
+import { changePassword, clearBiometricSessionPassword, exportSecret, verifySessionPassword, wipeWallet, type WalletMeta } from '../lib/wallet';
+import { authenticateBiometrics, isBiometricsAvailable } from '../lib/biometrics';
 import {
   addSavedAddress,
   displaySavedAddress,
   loadAddressBook,
   removeSavedAddress,
+  updateSavedAddress,
   type SavedAddress,
 } from '../lib/addressBook';
 import { clearLogoCache } from '../lib/tokenLogos';
+import { clearWalletLocalData } from '../lib/deleteWallet';
+import { getRunningVersion } from '../lib/appUpdate';
 import { wipeLocalData, kvGet, kvSet } from '../lib/storage';
 import { deriveLockNotifications } from '../lib/notifications';
-import { fmtDateTime } from '../lib/format';
+import { fmtDateTime, shortAddress } from '../lib/format';
 import { AppHeader, BottomNav } from '../components/AppShell';
 import * as Clipboard from 'expo-clipboard';
 import * as Linking from 'expo-linking';
@@ -89,7 +103,7 @@ interface NotifRow {
 }
 
 export default function Settings() {
-  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains, address } = useApp();
+  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains, address, wallets, activeWalletId, removeWallet } = useApp();
   const insets = useSafeAreaInsets();
   // This screen is both the Settings tab (re-exported by
   // (tabs)/settings.tsx) and the /settings stack route. useSegments
@@ -122,10 +136,13 @@ export default function Settings() {
   const [exportMsg, setExportMsg] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
   // Address book — real saved recipients (lib/addressBook.ts).
+  // editingId set when the pencil on a row is tapped: the form below
+  // the list is pre-filled and Add becomes Save Changes.
   const [bookOpen, setBookOpen] = useState(false);
   const [contacts, setContacts] = useState<SavedAddress[]>([]);
   const [newLabel, setNewLabel] = useState('');
   const [newAddress, setNewAddress] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [bookMsg, setBookMsg] = useState('');
   const [bookBusy, setBookBusy] = useState(false);
   // Notifications — half-screen sheet with the same stored + lock-derived
@@ -180,13 +197,70 @@ export default function Settings() {
     void ensurePushRegistration({ walletAddress: address, platform: pushPlatform, enabled: true });
     setPushBusy(false);
   }
-  // Clear cache / About — inline confirmation / sheet, no Alert.
-  const [cacheMsg, setCacheMsg] = useState('');
+  // About — full overview sheet; the running version is read on mount
+  // so the row and the sheet never show a stale number.
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [aboutVersion, setAboutVersion] = useState('');
+  // Delete Wallet — two steps inside one sheet: pick the wallet, then
+  // confirm with the app password (or fingerprint / face when
+  // biometrics are on). The wallet's keys are removed by
+  // AppContext.removeWallet; its local data is cleared first by
+  // lib/deleteWallet.ts. Money is never moved.
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<WalletMeta | null>(null);
+  const [deletePw, setDeletePw] = useState('');
+  const [deleteMsg, setDeleteMsg] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  // Biometric Auth toggle — turning on runs a real fingerprint / face
+  // check first; the toggle only flips on when that check passes, so
+  // it can never claim biometrics work when nothing is set up or the
+  // check failed.
+  const [bioHint, setBioHint] = useState('');
+  const [bioBusy, setBioBusy] = useState(false);
+
+  async function onBiometricsToggle(v: boolean) {
+    if (bioBusy) return;
+    if (!v) {
+      updateSettings({ biometrics: false });
+      setBioHint('');
+      // Switching biometrics off wipes the stored copy of the session
+      // password, so it can never sign again.
+      void clearBiometricSessionPassword();
+      return;
+    }
+    setBioBusy(true);
+    setBioHint('');
+    if (!(await isBiometricsAvailable())) {
+      setBioHint('Biometrics aren’t set up on this device — add a fingerprint or face in your phone settings first.');
+      setBioBusy(false);
+      return;
+    }
+    const ok = await authenticateBiometrics('Authenticate to turn on biometric signing');
+    if (!ok) {
+      setBioHint('Authentication needed — biometric signing was not turned on.');
+      setBioBusy(false);
+      return;
+    }
+    updateSettings({ biometrics: true });
+    setBioHint('Biometric signing is on — you’ll be asked for your fingerprint or face when you sign.');
+    setBioBusy(false);
+  }
+
+  // Load on mount too, so the Address Book row shows the real saved
+  // count; reload whenever the sheet opens or closes.
+  useEffect(() => {
+    void loadAddressBook().then(setContacts);
+  }, [bookOpen]);
 
   useEffect(() => {
-    if (bookOpen) void loadAddressBook().then(setContacts);
-  }, [bookOpen]);
+    let live = true;
+    void getRunningVersion().then((v) => {
+      if (live) setAboutVersion(v);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -284,11 +358,20 @@ export default function Settings() {
     setBookBusy(true);
     setBookMsg('');
     try {
-      const contact = await addSavedAddress(newLabel, newAddress);
-      setContacts((prev) => [contact, ...prev]);
-      setNewLabel('');
-      setNewAddress('');
-      setBookMsg(`Saved ${contact.label} — it now appears in Send.`);
+      if (editingId) {
+        const updated = await updateSavedAddress(editingId, newLabel, newAddress);
+        setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        setEditingId(null);
+        setNewLabel('');
+        setNewAddress('');
+        setBookMsg(`Updated ${updated.label} — Send will use the new details.`);
+      } else {
+        const contact = await addSavedAddress(newLabel, newAddress);
+        setContacts((prev) => [contact, ...prev]);
+        setNewLabel('');
+        setNewAddress('');
+        setBookMsg(`Saved ${contact.label} — it now appears in Send.`);
+      }
     } catch (e) {
       setBookMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -296,13 +379,83 @@ export default function Settings() {
     }
   }
 
+  function startEditContact(c: SavedAddress) {
+    setEditingId(c.id);
+    setNewLabel(c.label);
+    setNewAddress(c.address);
+    setBookMsg('');
+  }
+
+  function cancelEditContact() {
+    setEditingId(null);
+    setNewLabel('');
+    setNewAddress('');
+    setBookMsg('');
+  }
+
   async function deleteContact(id: string) {
+    if (editingId === id) cancelEditContact();
     setContacts(await removeSavedAddress(id));
   }
 
-  function doClearCache() {
-    clearLogoCache();
-    setCacheMsg('Saved images cleared — they will load again when needed.');
+  /** Run the actual removal once the user has proved who they are.
+   *  Local data first, then the keys (AppContext.removeWallet switches
+   *  to another wallet, or resets the app when this was the last one). */
+  async function runDeleteWallet(target: WalletMeta) {
+    const wasLast = wallets.length <= 1;
+    setDeleteBusy(true);
+    setDeleteMsg('');
+    try {
+      await clearWalletLocalData({ address: target.address, solanaAddress: target.solanaAddress });
+      await removeWallet(target.id);
+      setDeleteOpen(false);
+      setDeleteTarget(null);
+      setDeletePw('');
+      if (wasLast) router.replace('/onboarding');
+    } catch (e) {
+      setDeleteMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  async function confirmDeleteWithPassword() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteMsg('');
+    try {
+      const ok = await verifySessionPassword(deletePw);
+      if (!ok) {
+        setDeleteMsg('That password is not correct — the wallet was not deleted.');
+        return;
+      }
+      await runDeleteWallet(deleteTarget);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  async function confirmDeleteWithBiometrics() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteMsg('');
+    try {
+      const ok = await authenticateBiometrics('Confirm to delete this wallet');
+      if (!ok) {
+        setDeleteMsg('Authentication needed — the wallet was not deleted.');
+        return;
+      }
+      await runDeleteWallet(deleteTarget);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  function closeDeleteSheet() {
+    setDeleteOpen(false);
+    setDeleteTarget(null);
+    setDeletePw('');
+    setDeleteMsg('');
   }
 
   async function wipe() {
@@ -329,18 +482,15 @@ export default function Settings() {
 
         <Text style={styles.section}>SECURITY & BACKUP</Text>
         <Card style={styles.group}>
-          <Row icon={<Fingerprint size={18} color={COLORS.text} />} title="Biometric Auth" sub="Require cryptographic signature via biometrics">
+          <Row icon={<Fingerprint size={18} color={COLORS.text} />} title="Biometric Auth" sub="Use your fingerprint or face to approve transactions">
             <Switch
               value={settings.biometrics}
-              onValueChange={(v) => {
-                updateSettings({ biometrics: v });
-                // Switching biometrics off wipes the biometric-gated copy
-                // of the session password, so it can never sign again.
-                if (!v) void clearBiometricSessionPassword();
-              }}
+              disabled={bioBusy}
+              onValueChange={(v) => void onBiometricsToggle(v)}
               trackColor={{ true: COLORS.mint }}
             />
           </Row>
+          {bioHint ? <Text style={styles.pushHint}>{bioHint}</Text> : null}
           <Divider />
           <Row
             icon={<Timer size={18} color={COLORS.text} />}
@@ -361,6 +511,13 @@ export default function Settings() {
             title="Export Secrets"
             sub="Backup Seed Phrases & Private Keys"
             onPress={() => setExportOpen(true)}
+          />
+          <Divider />
+          <Row
+            icon={<Trash2 size={18} color={COLORS.red} />}
+            title="Delete Wallet"
+            sub="Remove a wallet from this device"
+            onPress={() => setDeleteOpen(true)}
           />
         </Card>
 
@@ -408,17 +565,8 @@ export default function Settings() {
 
         <Text style={styles.section}>SYSTEM</Text>
         <Card style={styles.group}>
-          <Row
-            icon={<Trash2 size={18} color={COLORS.text} />}
-            title="Clear Saved Images"
-            sub="Free up space used by token images"
-            onPress={doClearCache}
-          />
-          <Divider />
-          <Row icon={<Info size={18} color={COLORS.text} />} title="About Stelix" sub="Version 2.0.0" onPress={() => setAboutOpen(true)} />
+          <Row icon={<Info size={18} color={COLORS.text} />} title="About Stelix" sub={aboutVersion ? `Version ${aboutVersion}` : 'Version 2.0.0'} onPress={() => setAboutOpen(true)} />
         </Card>
-
-        {cacheMsg ? <Text style={styles.inlineOk}>{cacheMsg}</Text> : null}
 
         <View style={styles.wipeWrap}>
           {!showWipe ? (
@@ -488,11 +636,14 @@ export default function Settings() {
           <View style={styles.sheetBody}>
             <Text style={styles.formHint}>Saved recipients appear in Send. Only real wallet addresses can be saved.</Text>
             {contacts.map((c) => (
-              <View key={c.id} style={styles.contactRow}>
+              <View key={c.id} style={[styles.contactRow, editingId === c.id && styles.contactRowEditing]}>
                 <View style={styles.contactMid}>
                   <Text style={styles.contactLabel}>{c.label}</Text>
                   <Text style={styles.contactAddr}>{displaySavedAddress(c.address)}</Text>
                 </View>
+                <Pressable onPress={() => startEditContact(c)} hitSlop={8} accessibilityLabel={`Edit ${c.label}`}>
+                  <Pencil size={16} color={COLORS.textMuted} />
+                </Pressable>
                 <Pressable onPress={() => void Clipboard.setStringAsync(c.address)} hitSlop={8}>
                   <Copy size={16} color={COLORS.textMuted} />
                 </Pressable>
@@ -505,7 +656,8 @@ export default function Settings() {
             <TextInput style={styles.formInput} placeholder="Label (e.g. Mum)" value={newLabel} onChangeText={setNewLabel} autoCapitalize="words" />
             <TextInput style={styles.formInput} placeholder="Wallet address (0x… or Solana)" value={newAddress} onChangeText={setNewAddress} autoCapitalize="none" autoCorrect={false} />
             {bookMsg ? <Text style={styles.formErr}>{bookMsg}</Text> : null}
-            <Btn label={bookBusy ? 'Saving…' : 'Add Address'} onPress={() => void submitAddContact()} disabled={bookBusy || !newLabel.trim() || !newAddress.trim()} />
+            <Btn label={bookBusy ? 'Saving…' : editingId ? 'Save Changes' : 'Add Address'} onPress={() => void submitAddContact()} disabled={bookBusy || !newLabel.trim() || !newAddress.trim()} />
+            {editingId ? <Btn label="Cancel Edit" variant="ghost" onPress={cancelEditContact} /> : null}
           </View>
         </BottomSheet>
 
@@ -542,10 +694,121 @@ export default function Settings() {
 
         <BottomSheet visible={aboutOpen} onClose={() => setAboutOpen(false)} title="About Stelix">
           <View style={styles.sheetBody}>
-            <Text style={styles.formHint}>
-              Stelix 2.0.0 · Vault wallet for Arc, BNB, Base, Ethereum, Polygon and Solana. Your keys never leave
-              this device; locks are enforced by the Vault.
+            <Text style={styles.aboutTitle}>Stelix {aboutVersion || '2.0.0'}</Text>
+            <Text style={styles.aboutTag}>A wallet that helps you hold on to your money — and grow it with discipline.</Text>
+
+            <Text style={styles.aboutHead}>What Stelix is</Text>
+            <Text style={styles.aboutBody}>
+              Stelix is your own wallet for digital money. You hold your keys on this device, so only you can move
+              your money — Stelix never holds it for you. It works across the networks you use every day, and it is
+              built around one idea: decide your plan when you are calm, and let the wallet stick to it when the
+              market gets noisy.
             </Text>
+
+            <Text style={styles.aboutHead}>What you can do</Text>
+            <AboutItem lead="Hold and send. ">
+              Keep your money in one place and send it to anyone, anywhere, in seconds.
+            </AboutItem>
+            <AboutItem lead="Lock it away. ">
+              Lock money until a date you choose, or until it reaches a price you set — so a sudden dip can&apos;t
+              shake you out of your own plan.
+            </AboutItem>
+            <AboutItem lead="Sell at your price. ">
+              Set a target and Stelix sells for you when the price gets there, even while you sleep.
+            </AboutItem>
+            <AboutItem lead="Swap and move between networks. ">
+              Swap one token for another, or move money from one network to another, without leaving the app.
+            </AboutItem>
+            <AboutItem lead="Discover new tokens. ">
+              Find new and trending tokens early, check the details, and decide for yourself before you buy.
+            </AboutItem>
+            <AboutItem lead="Stay informed. ">
+              Get alerts when a target is hit, a lock matures, or money moves in or out.
+            </AboutItem>
+
+            <Text style={styles.aboutHead}>Your keys, your money</Text>
+            <Text style={styles.aboutBody}>
+              Your recovery phrase never leaves this device. Write it down on paper and keep it somewhere safe —
+              it is the only way to bring a wallet back if this phone is lost. Stelix can&apos;t move your money,
+              and nobody at Stelix can see your phrase. If you share it with anyone, they can take everything.
+            </Text>
+
+            <Text style={styles.aboutHead}>Version</Text>
+            <Text style={styles.aboutBody}>
+              Stelix {aboutVersion || '2.0.0'} · If something looks wrong, check for an update in your app store.
+            </Text>
+          </View>
+        </BottomSheet>
+
+        <BottomSheet visible={deleteOpen} onClose={closeDeleteSheet} title="Delete wallet">
+          <View style={styles.sheetBody}>
+            {!deleteTarget ? (
+              <>
+                <Text style={styles.formHint}>
+                  Choose a wallet to remove from this device. Money is never moved — the recovery phrase brings
+                  the wallet back any time.
+                </Text>
+                {wallets.map((w) => (
+                  <Pressable
+                    key={w.id}
+                    style={styles.contactRow}
+                    onPress={() => {
+                      setDeleteTarget(w);
+                      setDeleteMsg('');
+                      setDeletePw('');
+                    }}
+                  >
+                    <View style={styles.contactMid}>
+                      <Text style={styles.contactLabel}>{w.name ?? 'Wallet'}</Text>
+                      <Text style={styles.contactAddr}>{shortAddress(w.address)}</Text>
+                    </View>
+                    {w.id === activeWalletId ? <Text style={styles.activeBadge}>In use</Text> : null}
+                    <ChevronRight size={16} color={COLORS.textMuted} />
+                  </Pressable>
+                ))}
+                {wallets.length === 0 ? <Text style={styles.formHint}>No wallets on this device.</Text> : null}
+              </>
+            ) : (
+              <>
+                <Text style={styles.formHint}>
+                  Remove {deleteTarget.name ?? 'this wallet'} ({shortAddress(deleteTarget.address)}) from this
+                  device? Its saved tokens and history on this phone go with it. Money stays where it is, and the
+                  recovery phrase brings the wallet back any time.
+                </Text>
+                <TextInput
+                  style={styles.formInput}
+                  placeholder="App password"
+                  secureTextEntry
+                  value={deletePw}
+                  onChangeText={setDeletePw}
+                  autoCapitalize="none"
+                />
+                {deleteMsg ? <Text style={styles.formErr}>{deleteMsg}</Text> : null}
+                <Btn
+                  label={deleteBusy ? 'Deleting…' : 'Delete Wallet'}
+                  variant="danger"
+                  onPress={() => void confirmDeleteWithPassword()}
+                  disabled={deleteBusy || !deletePw}
+                />
+                {settings.biometrics ? (
+                  <Btn
+                    label="Confirm with fingerprint or face"
+                    variant="ghost"
+                    onPress={() => void confirmDeleteWithBiometrics()}
+                    disabled={deleteBusy}
+                  />
+                ) : null}
+                <Btn
+                  label="Back"
+                  variant="ghost"
+                  onPress={() => {
+                    setDeleteTarget(null);
+                    setDeletePw('');
+                    setDeleteMsg('');
+                  }}
+                />
+              </>
+            )}
           </View>
         </BottomSheet>
       </ScrollView>
@@ -557,6 +820,18 @@ export default function Settings() {
 
 function Divider() {
   return <View style={styles.divider} />;
+}
+
+function AboutItem({ lead, children }: { lead: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.aboutRow}>
+      <Text style={styles.aboutBullet}>•</Text>
+      <Text style={styles.aboutItem}>
+        <Text style={styles.aboutLead}>{lead}</Text>
+        {children}
+      </Text>
+    </View>
+  );
 }
 
 function Row({
@@ -586,10 +861,20 @@ function Row({
 }
 
 const styles = StyleSheet.create({
+  aboutBody: { color: COLORS.textMuted, fontSize: 13, lineHeight: 19 },
+  aboutBullet: { color: COLORS.mintDark, fontSize: 13, fontWeight: '800' },
+  aboutHead: { color: COLORS.text, fontSize: 14, fontWeight: '800', marginTop: 6 },
+  aboutItem: { color: COLORS.textMuted, flex: 1, fontSize: 13, lineHeight: 19 },
+  aboutLead: { color: COLORS.text, fontWeight: '700' },
+  aboutRow: { flexDirection: 'row', gap: 8 },
+  aboutTag: { color: COLORS.textMuted, fontSize: 13, lineHeight: 19 },
+  aboutTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  activeBadge: { backgroundColor: COLORS.mintSoft, borderRadius: 999, color: COLORS.mintDark, fontSize: 11, fontWeight: '800', paddingHorizontal: 8, paddingVertical: 3 },
   contactAddr: { color: COLORS.textMuted, fontSize: 12, marginTop: 2 },
   contactLabel: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
   contactMid: { flex: 1 },
   contactRow: { alignItems: 'center', borderBottomColor: COLORS.border, borderBottomWidth: 1, flexDirection: 'row', gap: 12, paddingVertical: 8 },
+  contactRowEditing: { backgroundColor: COLORS.mintSoft, borderRadius: 12, marginHorizontal: -8, paddingHorizontal: 8 },
   divider: { backgroundColor: COLORS.border, height: 1, marginLeft: 52 },
   formBtn: { marginTop: 10 },
   formErr: { color: COLORS.red, fontSize: 12, lineHeight: 17 },
