@@ -227,9 +227,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       const session = await ensureUser();
       const sdk = await loadCircleSdk();
       if (!sdk) {
-        throw new Error(
-          'Circle native module is missing from this build — Circle needs the EAS release build.',
-        );
+        throw new Error('Circle could not start. Try again.');
       }
       return executeChallengeWithSdk(sdk, session, challenge);
     },

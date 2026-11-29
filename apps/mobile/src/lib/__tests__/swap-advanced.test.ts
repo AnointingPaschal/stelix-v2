@@ -2,6 +2,8 @@
  * Advanced swap — zero-balance behaviour and the swap token catalogue.
  * Pure logic only (no RN imports), following the existing suite pattern.
  */
+import * as fs from 'fs';
+import * as path from 'path';
 import { getSwapCatalogue, mergeSwapTokens, swapButtonState, swapShortfall } from '../swapTokens';
 import type { TokenBalance } from '../balances';
 
@@ -125,5 +127,33 @@ describe('swapShortfall / swapButtonState — zero-balance UX', () => {
     });
     expect(s.disabled).toBe(true);
     expect(s.label).toBe('Swaps unavailable on Arc — no router verified');
+  });
+});
+
+describe('Swap screen — Arc guard + mount hardening (source checks)', () => {
+  const swapSrc = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', 'app', '(tabs)', 'swap.tsx'),
+    'utf8',
+  );
+
+  it('the Arc swap guards use isArcChainId — the bare "arc" id missed Arc Mainnet', () => {
+    // 2026-11-29: the note / route / review guards compared
+    // chain.id === 'arc', but the real mainnet id is 'arc-mainnet',
+    // so on the default chain the screen never said swaps are
+    // unavailable and the button stayed enabled for a quote that
+    // could never succeed.
+    expect(swapSrc).toContain('isArcChainId');
+    expect(swapSrc).not.toMatch(/chain\.id === 'arc'[^-\w]/);
+    expect(swapSrc).toContain("import { getChainDisplayName, isArcChainId } from '../../lib/chains'");
+  });
+
+  it('the pair-chart fetch on mount is wrapped so a failed fetch can never reject unhandled', () => {
+    // The chart effect is the one async mount path whose body had
+    // no try/catch of its own (the fetchers catch internally, but a
+    // rejection here used to escape as an unhandled rejection).
+    const effect = swapSrc.slice(swapSrc.indexOf('// --- Pair chart'));
+    expect(effect).toContain('try {');
+    expect(effect).toContain('} catch {');
+    expect(effect).toContain('if (!cancelled) setCandles([]);');
   });
 });

@@ -137,7 +137,7 @@ describe('SignTransactionModal guarantees', () => {
     expect(src).not.toContain('LocalAuthentication.isEnrolledAsync');
   });
 
-  it('a missing stored password or a failed/cancelled scan (read returns null) falls through to the password field — never a dead-end error', () => {
+  it('a failed/cancelled scan falls through to the password field — never a dead-end error; a passed scan never does', () => {
     const src = auth();
     expect(src).not.toContain('Biometrics unavailable or cancelled');
     expect(src).toContain("Authentication didn't work. Try again.");
@@ -145,18 +145,35 @@ describe('SignTransactionModal guarantees', () => {
     // Auth failures are plain and never red.
     expect(src).not.toContain('COLORS.red');
     expect(src).not.toContain('Signing failed');
+    // A PASSED scan is terminal: after the stored-password read the
+    // password field is never shown for that attempt — a missing
+    // stored copy ends the attempt with a plain message instead of
+    // asking for the password after the fingerprint (double-auth).
+    const afterRead = src.slice(src.indexOf('await readBiometricSessionPassword()'));
+    expect(afterRead).toContain('onAuthenticated(stored, true)');
+    expect(afterRead).toContain('setBioSetupNeeded(true)');
+    expect(afterRead).not.toContain('setFormVisible(true)');
   });
 
   it('a typed-password sign saves the password for next time', () => {
     expect(modal()).toContain('saveBiometricSessionPassword(passwordValue)');
   });
 
-  it('a failed sign reopens the auth modal with a plain classified error — the confirm modal never shows a signing error', () => {
+  it('a wrong-password sign reopens the auth modal with a plain classified error', () => {
     const src = modal();
     expect(src).toContain('classifySignError');
+    expect(src).toContain('isWrongPasswordError(e)');
     expect(src).toContain('setAuthError(classifySignError(e))');
     expect(src).toContain('setAuthOpen(true)');
     expect(src).not.toContain('Signing failed — nothing was sent.');
+  });
+
+  it('a non-auth sign failure shows inline with a one-tap retry and never reopens the auth modal', () => {
+    const src = modal();
+    expect(src).toContain('setSignError(classifySignError(e))');
+    expect(src).toContain('lastCredentials');
+    expect(src).toContain("label=\"Retry\"");
+    expect(src).toContain('signWith(creds.password, creds.viaBiometrics)');
   });
 
   it('a wrong password classifies to a plain retry message, never the raw error', () => {

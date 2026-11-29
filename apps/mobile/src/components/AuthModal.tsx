@@ -16,9 +16,15 @@
  *      authenticateBiometrics — it does not depend on anything being
  *      stored, so it shows every time). Only after the user passes it
  *      is the stored password read (a plain keychain read, no second
- *      prompt) and handed to the caller to sign with. A missing stored
- *      password falls through to the password field; a cancelled /
- *      failed scan shows one plain message and falls through too —
+ *      prompt) and handed to the caller to sign with. A passed scan
+ *      is TERMINAL for the attempt: it completes the action through
+ *      the stored password and the password field is never shown
+ *      after it. When no password is stored yet, the attempt ends
+ *      with one plain message instead of asking for the password —
+ *      the stored copy is created the next time the user types the
+ *      session password to unlock, so the next signing completes on
+ *      the fingerprint alone. A cancelled / failed scan shows one
+ *      plain message and falls through to the password field —
  *      never a dead-end error, never the raw native error text.
  *   2. Password, when biometrics are off / unavailable / failed, or
  *      after a failed sign attempt (the caller reopens this modal with
@@ -70,6 +76,10 @@ export function AuthModal({
   const [busy, setBusy] = useState(false);
   const [bioFailed, setBioFailed] = useState(false);
   const [formVisible, setFormVisible] = useState(false);
+  /** A scan passed but no stored password exists to release: the
+   *  attempt ends with a plain message — the password field is never
+   *  shown after a successful scan. */
+  const [bioSetupNeeded, setBioSetupNeeded] = useState(false);
   const [localError, setLocalError] = useState('');
 
   // Fresh state every time the modal opens. A retry after a failed
@@ -81,6 +91,7 @@ export function AuthModal({
     setPassword('');
     setBusy(false);
     setBioFailed(false);
+    setBioSetupNeeded(false);
     setLocalError('');
     if (error) {
       setFormVisible(true);
@@ -119,10 +130,14 @@ export function AuthModal({
         onAuthenticated(stored, true);
         return;
       }
-      // Nothing stored yet — the keychain copy only exists after one
-      // successful password sign: show the password field instead of
-      // a dead-end error.
-      setFormVisible(true);
+      // The scan passed — the attempt is over. The password field is
+      // never shown after a successful scan: asking for the password
+      // after the fingerprint is the double-auth the user reported.
+      // Nothing is stored yet (the copy is created the next time the
+      // session password is typed to unlock), so there is nothing
+      // this attempt can sign with; the modal ends here with a plain
+      // message instead of a second prompt.
+      setBioSetupNeeded(true);
     })();
     return () => {
       cancelled = true;
@@ -145,10 +160,18 @@ export function AuthModal({
   }
 
   // One plain message, never red, never technical: the caller's error
-  // from the last sign attempt wins, then a too-short password, then
-  // a failed/cancelled fingerprint check.
+  // from the last sign attempt wins, then a passed scan with nothing
+  // stored yet, then a too-short password, then a failed/cancelled
+  // fingerprint check.
   const message =
-    error ?? (localError !== '' ? localError : bioFailed ? "Authentication didn't work. Try again." : null);
+    error ??
+    (bioSetupNeeded
+      ? 'Your fingerprint worked, but fingerprint signing isn’t set up yet. Unlock with your password once to set it up.'
+      : localError !== ''
+        ? localError
+        : bioFailed
+          ? "Authentication didn't work. Try again."
+          : null);
 
   return (
     <BottomSheet visible={visible} onClose={onCancel} title="Confirm it's you">
@@ -182,17 +205,23 @@ export function AuthModal({
         ) : null}
         {message ? <Text style={styles.message}>{message}</Text> : null}
 
-        <View style={styles.actions}>
-          <Btn label="Cancel" variant="ghost" onPress={onCancel} disabled={busy} style={styles.actionBtn} />
-          <Btn
-            label={busy ? 'Waiting…' : actionLabel}
-            variant="primary"
-            onPress={submit}
-            disabled={busy || !formVisible}
-            loading={busy}
-            style={styles.actionBtn}
-          />
-        </View>
+        {bioSetupNeeded ? (
+          <View style={styles.actions}>
+            <Btn label="Close" variant="primary" onPress={onCancel} style={styles.actionBtn} />
+          </View>
+        ) : (
+          <View style={styles.actions}>
+            <Btn label="Cancel" variant="ghost" onPress={onCancel} disabled={busy} style={styles.actionBtn} />
+            <Btn
+              label={busy ? 'Waiting…' : actionLabel}
+              variant="primary"
+              onPress={submit}
+              disabled={busy || !formVisible}
+              loading={busy}
+              style={styles.actionBtn}
+            />
+          </View>
+        )}
       </View>
     </BottomSheet>
   );

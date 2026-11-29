@@ -166,10 +166,6 @@ export interface AdminSyncData {
    *  published — the wallet shows it as an update prompt when it is
    *  newer than the running version (see lib/appUpdate.ts). */
   appUpdate: AppUpdate | null;
-  /** Wallet address whose top holdings the Discover tab shows, or
-   *  null when the admin has not set one. Never shown as an address
-   *  in the UI — the tab shows the holdings, not whose wallet it is. */
-  smcDaoWallet: string | null;
 }
 
 /** Which History sources render. 'local' = the on-device ledger
@@ -370,16 +366,6 @@ function parseAppUpdate(v: unknown): AppUpdate | null {
   };
 }
 
-/** Wallet address for the top-holdings tab: a well-formed 0x
- *  address, or null when unset, blank, or malformed. An older
- *  payload without the field parses as null — the tab then shows
- *  its empty state, never an error. */
-function parseSmcDaoWallet(v: unknown): string | null {
-  if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
-  return /^0x[0-9a-fA-F]{40}$/.test(trimmed) ? trimmed : null;
-}
-
 /**
  * Parse a GET /api/sync body. Returns null when the shape is wrong —
  * the caller then keeps its last-known state.
@@ -411,7 +397,6 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
     networkMode: body.networkMode === 'mainnet' ? 'mainnet' : body.networkMode === 'testnet' ? 'testnet' : null,
     history: parseHistorySettings(body),
     appUpdate: parseAppUpdate(body.appUpdate),
-    smcDaoWallet: parseSmcDaoWallet(body.smcDaoWallet),
   };
 }
 

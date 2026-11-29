@@ -24,7 +24,7 @@
  *     a fake swap — until a router is registered in ROUTER_ADDRESSES.
  */
 import { ethers } from 'ethers';
-import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, VAULT_DEFAULTS } from './chains';
+import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, isArcChainId, VAULT_DEFAULTS } from './chains';
 import { getProvider } from './balances';
 import { recordBroadcastTx } from './localHistory';
 import { waitForReceipt } from './signing';
@@ -40,6 +40,7 @@ export const NATIVE_SENTINEL = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE';
 export const ROUTER_ADDRESSES: Record<string, string | null> = {
   bnb: PANCAKESWAP_V2_ROUTER,
   'arc-mainnet': null, // Arc router NOT wired yet — see header comment
+  arc: null, // Arc Testnet — same: no router wired yet
   base: null,
   ethereum: null,
   polygon: null,
@@ -261,7 +262,8 @@ export async function executeSwap(
   }
   // Router availability is checked BEFORE the signer is touched, so a
   // refused swap never asks for (or needs) a signature.
-  if (chain.id === 'arc-mainnet') {
+  // Both Arc ids: 'arc-mainnet' (5042) and 'arc' (testnet, 5042002).
+  if (isArcChainId(chain.id)) {
     throw new SwapExecutionUnavailableError(
       'Swaps are not available on Arc yet. No swap was made. BNB swaps are available via PancakeSwap.',
     );

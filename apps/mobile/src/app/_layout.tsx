@@ -63,9 +63,9 @@ function RootNavigator() {
     });
   }, [hydrated]);
   // Push, set up once: the foreground handler + tap listeners. The
-  // system permission prompt is NOT asked here — it is asked when the
-  // user opens Notifications, where the reason is clear (see
-  // app/notifications.tsx). Registration below is silent when
+  // system permission prompt is NOT asked here — it is asked once on
+  // Home, on the first visit after a wallet exists (see
+  // app/(tabs)/index.tsx). Registration below is silent when
   // permission is not granted (no token, no prompt, no error).
   const pushPlatform: PushPlatform =
     Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'web';

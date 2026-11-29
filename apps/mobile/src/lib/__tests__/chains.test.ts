@@ -14,6 +14,7 @@ import {
   getChainByEvmId,
   getVaultAddress,
   getVaultDeploymentStatus,
+  isArcChainId,
   isChainActive,
   isChainUsable,
   requireVaultAddress,
@@ -157,5 +158,16 @@ describe('vault contract registry', () => {
     expect(s.deployed).toBe(false);
     if (!s.deployed) expect(s.message).toBe(VAULT_NOT_DEPLOYED_MESSAGE);
     expect(() => requireVaultAddress('arc-mainnet')).toThrow(/Locking is not available on this chain yet/);
+  });
+});
+
+describe('isArcChainId — both Arc ids are Arc', () => {
+  it('matches Arc Mainnet (5042) and Arc Testnet (5042002), nothing else', () => {
+    expect(isArcChainId('arc-mainnet')).toBe(true);
+    expect(isArcChainId('arc')).toBe(true);
+    expect(isArcChainId('bnb')).toBe(false);
+    expect(isArcChainId('base')).toBe(false);
+    expect(isArcChainId('')).toBe(false);
+    expect(isArcChainId('arc-mainnet ')).toBe(false);
   });
 });

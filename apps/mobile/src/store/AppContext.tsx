@@ -172,10 +172,6 @@ interface AppState {
   /** True once at least one admin sync has succeeded; the import screen
    *  only shows "not in the registry" once this is true. */
   adminTokensSynced: boolean;
-  /** Wallet address whose top holdings the Discover tab shows, or
-   *  null when the admin has not set one. Never shown as an address
-   *  in the UI — the tab shows the holdings, not whose wallet it is. */
-  smcDaoWallet: string | null;
   /** Maintenance mode from the admin. */
   maintenance: MaintenanceState;
   /** True while maintenance is on (either scope): signing is blocked. */
@@ -263,7 +259,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminTokens, setAdminTokens] = useState<AdminTokenEntry[]>([]);
   const [adminTokensSynced, setAdminTokensSynced] = useState(false);
   const [historySettings, setHistorySettings] = useState<HistorySettings>(DEFAULT_HISTORY_SETTINGS);
-  const [smcDaoWallet, setSmcDaoWallet] = useState<string | null>(null);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(MAINTENANCE_OFF);
   const [adminLastSyncAt, setAdminLastSyncAt] = useState<number | null>(null);
   const [adminSyncVersion, setAdminSyncVersion] = useState<number | null>(null);
@@ -348,9 +343,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // fields already fell back to defaults in the sync parser, so an
     // older payload can never blank the screen.
     setHistorySettings(data.history ?? DEFAULT_HISTORY_SETTINGS);
-    // Wallet address for the Discover top-holdings tab (null = not
-    // set; the tab shows its empty state, never an error).
-    setSmcDaoWallet(data.smcDaoWallet);
     void maybeShowUpdate(data.appUpdate);
     // Network mode (admin-controlled testnet/mainnet switch). A flip
     // while a transaction is in progress is DEFERRED — the mode and
@@ -994,7 +986,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       solanaAddress, chainAddress, chain,
       availableChains, refreshChains, refreshAdmin,
       adminFees, announcements: visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
-      smcDaoWallet,
       maintenance, signingBlocked, maintenanceBlocksApp: maintenanceBlocksAppValue,
       adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
       networkMode, transactionActive, setTransactionActive,
@@ -1008,7 +999,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [onboarded, unlocked, address, wallets, activeWalletId, switchWallet, removeWallet, refreshWallets,
      solanaAddress, chainAddress, chain, availableChains, refreshChains, refreshAdmin,
      adminFees, visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
-     smcDaoWallet,
      maintenance, signingBlocked, maintenanceBlocksAppValue, adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,

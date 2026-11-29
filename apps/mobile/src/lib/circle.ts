@@ -13,9 +13,10 @@
  *   GET  /api/circle/wallets      — list the user's Circle wallets
  *   GET  /api/circle/transactions/:id — poll one transaction
  *   GET  /api/circle/config       — does the backend have Circle set up?
- * Those endpoints are being built in parallel by another agent: until
- * they exist, every call below fails honestly (see CircleApiError) and
- * the UI shows "Set up Circle in admin" — it never fakes a wallet.
+ * Those endpoints exist in the deployed admin Worker (verified
+ * 2026-11-29). Until a working Circle key is saved there, every call
+ * below fails honestly (see CircleApiError) and the UI says the
+ * wallet is not set up yet — it never fakes a wallet.
  *
  * Expo Go gating (read this before touching the imports):
  * The Circle RN SDK (@circle-fin/w3s-pw-react-native-sdk) is a native
@@ -24,26 +25,31 @@
  * in the app graph would crash Expo Go on launch, and a DYNAMIC
  * import does NOT save it either: Metro preloads bundled modules, so
  * the SDK's top-level requireNativeModule ran on launch and crashed
- * Expo Go on 2026-11-27, before any try/catch could run. The package
- * is therefore UNINSTALLED and metro.config.js blockLists it, and
- * loadCircleSdk() below is a stub that NEVER imports it and always
- * returns null. Circle works ONLY in an EAS release APK / development
- * build (which includes the native module) — re-install the package,
- * restore its app.json plugins, and restore the dynamic import in
- * loadCircleSdk() ONLY for that build. The UI must say that
- * everywhere Circle appears.
+ * Expo Go on 2026-11-27, before any try/catch could run. That is why
+ * the package was uninstalled and loadCircleSdk() stubbed on
+ * 2026-11-27. On 2026-11-29 the package was re-installed (2.2.9) and
+ * the real dynamic import restored for the EAS release APK / dev
+ * build, which DOES bundle the native module. Expo Go breakage from
+ * the native module is expected and accepted by the user — the EAS
+ * build is the supported path. The loader is still dynamic-only and
+ * probeCircleSupport() still short-circuits on web / Expo Go /
+ * unconfigured BEFORE attempting the import, so the SDK is never
+ * loaded where it cannot work. User-facing text never mentions Expo
+ * Go, builds, or how anything works (silent rule, 2026-11-29).
  *
  * Wallet model: EOA first (cheaper, broad, gas is USDC on Arc). SCA /
- * Gas Station is NOT built — labelled "not yet built" in the UI and
- * docs. Gas Station supports Arc Mainnet when it lands.
+ * Gas Station is NOT built — and Gas Station is NOT applicable to
+ * this EOA wallet at all: it needs SCA wallets + paymaster policies
+ * in Circle Console, so it stays unbuilt until/unless Stelix moves
+ * Circle wallets to SCA.
  *
  * App ID: the user's Circle App ID, d15deb9f-8d3c-5c06-be01-de05897d30ea
  * (supplied 2026-11-27), is the default in DEFAULT_CIRCLE_APP_ID and
  * in app.json extra.circleAppId. An App ID is a public identifier,
  * not a secret. EXPO_PUBLIC_CIRCLE_APP_ID still overrides it when set.
  * The Circle API key is separate, server-only, and never in this repo.
- * Until the backend endpoints are live, the Circle option is disabled
- * with an honest message.
+ * Until a working key is saved, the Circle option stays disabled
+ * with an honest message — the /api/circle/config probe enforces it.
  *
  * Circle UCW alone CANNOT auto-sell: every transaction needs user
  * approval in the Circle UI. Auto-sell happens only in StelixVault,
@@ -143,13 +149,13 @@ export type CircleStatus =
 
 export const CIRCLE_STATUS_MESSAGES: Record<CircleStatus, string> = {
   checking: 'Checking…',
-  web: 'Circle wallets are not available on web — use the Stelix app on your phone.',
+  web: 'This wallet is not available on web.',
   'expo-go':
-    'This wallet needs the installed Stelix app — it is not available in Expo Go.',
+    'This wallet is not available right now.',
   'not-configured':
     'This wallet is not set up yet. Please check back later.',
   'sdk-missing':
-    'This wallet is not available in this build — use the installed Stelix app.',
+    'This wallet is not available right now.',
   ready: 'Circle is ready.',
 };
 
@@ -214,13 +220,22 @@ export function clearExpoGoCache(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Native SDK loader — STUBBED OUT for Expo Go (2026-11-27)
+// Native SDK loader — real dynamic import (restored 2026-11-29)
 // ---------------------------------------------------------------------------
 
 /** Structural shape of the Circle SDK, defined locally — no SDK import.
  *  `execute` is the real SDK's callback style (userToken,
  *  encryptionKey, challengeIds, onSuccess, onError), as used by
- *  src/store/CircleWalletContext.tsx — NOT a promise. */
+ *  src/store/CircleWalletContext.tsx — NOT a promise. Verified against
+ *  the installed 2.2.9 package (node_modules build/WalletSdk.d.ts,
+ *  build/types.d.ts): the named export `WalletSdk` has
+ *  init({ endpoint, appId }), execute(userToken, encryptionKey,
+ *  challengeIds, onSuccess, onError) and setBiometricsPin, and its
+ *  SuccessResult is { result: { status, data?: { txHash?,
+ *  signedTransaction? } } } — exactly this shape. The real
+ *  setBiometricsPin takes success/error callbacks (not a promise);
+ *  nothing in the app calls it — PIN setup goes through a SET_PIN
+ *  challenge + execute() — so the Promise form here is unused. */
 export interface CircleExecuteResult {
   result: {
     status: string;
@@ -242,27 +257,48 @@ export interface CircleSdk {
 let sdkPromise: Promise<CircleSdk | null> | null = null;
 
 /**
- * STUB — NEVER dynamically imports the Circle SDK.
+ * Load the Circle SDK with a dynamic import — never a static one, so
+ * the SDK stays out of the app graph until this runs. The module's
+ * named export `WalletSdk` is the SDK object (verified in 2.2.9);
+ * the default export is the raw native module and is NOT used.
  *
- * The SDK's JS calls requireNativeModule('ProgrammablewalletRnSdk')
- * at module load, Metro preloads bundled modules, and Expo Go does
- * not ship that native module, so the app crashed on launch with
- * "Cannot find native module 'ProgrammablewalletRnSdk'" (2026-11-27)
- * even though the import was dynamic and wrapped in try/catch — the
- * crash happened at module evaluation, before the catch could run.
- * The package is uninstalled and blockListed in metro.config.js.
- * This stub always returns null, so probeCircleSupport() reports
- * 'sdk-missing' / 'expo-go' and Circle stays disabled with an honest
- * message. Re-enable the real dynamic import ONLY in an EAS dev /
- * release build, where the native module is actually bundled.
- * `loader` is accepted for signature compatibility and ignored.
+ * Returns null (never throws) when the native module is absent or
+ * the import fails — the caller reports 'sdk-missing' honestly.
+ * probeCircleSupport() short-circuits on web / Expo Go / unconfigured
+ * BEFORE calling this, so the import is never attempted there.
+ *
+ * Known limit, accepted by the user: Metro preloads bundled modules,
+ * so in Expo Go the SDK's top-level requireNativeModule can still run
+ * at launch even though this import is dynamic — Expo Go is not a
+ * supported path for Circle; the EAS build is. `loader` is an
+ * injectable import for tests (the real SDK native module cannot
+ * load under Jest — see the jest.mock in __tests__/circle.test.ts).
  */
 export function loadCircleSdk(
   loader?: () => Promise<unknown>,
 ): Promise<CircleSdk | null> {
-  void loader;
   if (sdkPromise) return sdkPromise;
-  sdkPromise = Promise.resolve(null);
+  sdkPromise = (async (): Promise<CircleSdk | null> => {
+    try {
+      const mod = loader
+        ? await loader()
+        : await import('@circle-fin/w3s-pw-react-native-sdk');
+      const candidate =
+        (mod as { WalletSdk?: unknown } | null | undefined)?.WalletSdk ??
+        (mod as { default?: unknown } | null | undefined)?.default ??
+        mod;
+      if (
+        candidate &&
+        typeof (candidate as CircleSdk).init === 'function' &&
+        typeof (candidate as CircleSdk).execute === 'function'
+      ) {
+        return candidate as unknown as CircleSdk;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })();
   return sdkPromise;
 }
 
@@ -485,7 +521,7 @@ export function parseCircleWallets(body: unknown): CircleWallet[] {
 export async function createCircleUser(): Promise<CircleUserSession> {
   const body = await circleApi<unknown>('/api/circle/users', { method: 'POST', body: JSON.stringify({}) });
   const session = parseCircleUserSession(body);
-  if (!session) throw new CircleApiError('Circle backend returned an unexpected user response. No Circle wallet was created.');
+  if (!session) throw new CircleApiError('Circle did not respond as expected. No wallet was created.');
   return session;
 }
 
@@ -501,7 +537,7 @@ export async function createCircleChallenge(
     body: JSON.stringify(input),
   });
   const challenge = parseCircleChallenge(body);
-  if (!challenge) throw new CircleApiError('Circle backend returned an unexpected challenge response.');
+  if (!challenge) throw new CircleApiError('Circle did not respond as expected. Try again.');
   return challenge;
 }
 
@@ -549,6 +585,32 @@ export async function getCircleConfig(): Promise<CircleConfigResponse | null> {
  *  hardcodes one. EOA only (SCA not built). */
 export const CIRCLE_ARC_MAINNET = 'ARC';
 export const CIRCLE_SUPPORTED_BLOCKCHAINS = [CIRCLE_ARC_MAINNET] as const;
+
+// ---------------------------------------------------------------------------
+// Circle Gateway (unified USDC balance) — VERIFIED ADDRESSES, NOT WIRED
+// (2026-11-29). Gateway is a separate opt-in product, NOT the native
+// Arc USDC balance the Circle wallet shows today:
+//  - A unified balance only exists AFTER the user explicitly deposits
+//    USDC into the GatewayWallet contract; it is not the wallet's
+//    on-chain balance and must never be shown as if it were.
+//  - Reading/spending it needs @circle-fin/unified-balance-kit +
+//    a Circle Wallets adapter, a deposit flow (approve + deposit via
+//    Circle challenges), and the Gateway API — none of which exists
+//    in this app, and the mobile app has no admin Worker endpoint
+//    for Gateway. Wiring it needs a working Circle key first.
+//  Addresses below are verified against Arc's official contract
+//  reference (docs.arc.io/arc/references/contract-addresses) and
+//  Circle's Gateway docs, cross-checked on 2026-11-29 — kept here so
+//  the follow-up does not have to re-verify them. Do NOT use them
+//  until the Gateway deposit/spend flow is built and tested.
+// ---------------------------------------------------------------------------
+/** GatewayWallet on Arc Mainnet (domain 26). */
+export const CIRCLE_GATEWAY_WALLET_ARC_MAINNET = '0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE';
+/** GatewayMinter on Arc Mainnet (domain 26). */
+export const CIRCLE_GATEWAY_MINTER_ARC_MAINNET = '0x2222222d7164433c4C09B0b0D809a9b52C04C205';
+/** Native USDC on Arc (ERC-20 interface, 6 decimals) — already the
+ *  live balance source for the Circle wallet via the Arc RPC. */
+export const CIRCLE_USDC_ARC_MAINNET = '0x3600000000000000000000000000000000000000';
 
 /** POST /api/circle/challenges body for a SET_PIN challenge (first
  *  run: the user sets the Circle PIN in the SDK UI). */

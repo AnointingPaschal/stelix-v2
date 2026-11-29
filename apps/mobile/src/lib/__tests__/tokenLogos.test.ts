@@ -125,7 +125,7 @@ describe('resolveTokenLogo', () => {
           status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({
-            pairs: [{ chainId: 'bsc', liquidity: { usd: 1000 }, info: { imageUrl: dsImage } }],
+            pairs: [{ chainId: 'bsc', baseToken: { address: WKC }, liquidity: { usd: 1000 }, info: { imageUrl: dsImage } }],
           }),
         } as unknown as Response;
       }
@@ -142,6 +142,33 @@ describe('resolveTokenLogo', () => {
     const r = await resolveTokenLogo('bnb', WKC, { fetchImpl: custom });
     expect(r.source).toBe('dexscreener');
     expect(r.url).toBe(dsImage);
+  });
+
+  it('ignores a DexScreener pair where the token is the quote, not the base (imageUrl belongs to the base token)', async () => {
+    const otherImage = 'https://cdn.dexscreener.com/cms/images/other?width=800';
+    const { fetch } = stubFetch({
+      'raw.githubusercontent.com': { status: 404 },
+      'api.dexscreener.com': {
+        status: 200,
+        body: {
+          pairs: [
+            {
+              chainId: 'bsc',
+              baseToken: { address: '0x2222222222222222222222222222222222222222' },
+              quoteToken: { address: WKC },
+              liquidity: { usd: 5000000 },
+              info: { imageUrl: otherImage },
+            },
+          ],
+        },
+      },
+      'api.geckoterminal.com': { status: 404 },
+      'tokens.pancakeswap.finance': { status: 200, body: { tokens: [] } },
+    });
+    const r = await resolveTokenLogo('bnb', WKC, { fetchImpl: fetch });
+    // The quote-only pair's image must never be used for this token.
+    expect(r.url).not.toBe(otherImage);
+    expect(r).toEqual({ url: null, source: 'none' });
   });
 
   it('falls back to the PancakeSwap token list when all APIs have no image', async () => {

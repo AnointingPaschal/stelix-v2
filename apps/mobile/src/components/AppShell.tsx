@@ -28,6 +28,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { useCircleWalletOptional } from '../store/CircleWalletContext';
 import { getChainDisplayName } from '../lib/chains';
 import { shortAddress } from '../lib/format';
 import { BottomSheet, NetworkSheet } from './ui';
@@ -39,6 +40,10 @@ import { TokenLogo } from './TokenLogo';
  *  the wallet pill opens the Wallets sheet (same rows as Home). */
 export function AppHeader({ showBack }: { showBack?: boolean }) {
   const { address, wallets, activeWalletId, switchWallet, removeWallet, chain, availableChains } = useApp();
+  /** Circle (Arc) wallet, if its provider is mounted — shown as its
+   *  own row in the Wallets sheet below, with the Arc logo. It is
+   *  Arc-only and has no chain switch of its own. */
+  const circle = useCircleWalletOptional();
   const { width } = useWindowDimensions();
   const isNarrow = width < 360;
   const [netOpen, setNetOpen] = useState(false);
@@ -122,6 +127,27 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
             </View>
           );
         })}
+        {/* Circle wallet (Arc only) — held alongside the wallets
+            above. Tapping opens the Circle wallet screen; the Circle
+            wallet has no chain switch and never leaves Arc. */}
+        {circle ? (
+          <Pressable
+            style={styles.walletRow}
+            onPress={() => {
+              setWalletsOpen(false);
+              router.push('/circle');
+            }}
+          >
+            <TokenLogo chainId="arc-mainnet" address="" symbol="USDC" size={36} fallbackTone="light" />
+            <View style={styles.walletMid}>
+              <Text style={styles.walletName}>Circle wallet</Text>
+              <Text style={styles.walletAddr}>
+                {circle.activeWallet ? shortAddress(circle.activeWallet.address) : 'Arc only'}
+              </Text>
+            </View>
+            <ChevronRight size={16} color={COLORS.textMuted} />
+          </Pressable>
+        ) : null}
         <Pressable
           style={styles.walletRow}
           onPress={() => {
@@ -137,6 +163,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
         </Pressable>
         <Text style={styles.sheetHint}>Tap a wallet to switch to it. Tap the active wallet to copy its address.</Text>
         <Text style={styles.sheetHint}>All your wallets stay saved on this device. Removing a wallet deletes it from this device — back up its seed phrase first.</Text>
+        <Text style={styles.sheetHint}>The Circle wallet is Arc only and has no seed phrase.</Text>
       </BottomSheet>
     </>
   );

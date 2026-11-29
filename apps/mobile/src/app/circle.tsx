@@ -2,10 +2,9 @@
  * Screen — Circle wallet on Arc.
  *
  * Wallet on Arc with no seed phrase: the user approves every
- * transaction with their Circle PIN. Circle works ONLY in the
- * installed release / dev build — NOT in Expo Go — and only once
- * Circle is set up. Until then this screen says so honestly and
- * creates nothing: no fake wallet, no fake balance.
+ * transaction with their Circle PIN. Circle is available once it is
+ * set up; until then this screen says so honestly and creates
+ * nothing: no fake wallet, no fake balance.
  *
  * Balance is read live (existing fetchBalances) — never stored,
  * never invented. This wallet alone cannot auto-sell; auto-sell
@@ -49,7 +48,9 @@ export default function CircleWalletScreen() {
       // Arc's native gas asset IS USDC (6 decimals) — the native row.
       const native = res.tokens.find((t) => t.address === '') ?? res.tokens.find((t) => t.symbol === 'USDC') ?? null;
       setUsdc(native);
-      setBalanceError('Could not load the balance. Check your connection and try again.');
+      // Only report an error when no usable balance came back — a
+      // successful read must not show an error underneath it.
+      setBalanceError(native ? null : 'Could not load the balance. Check your connection and try again.');
     } catch {
       setBalanceError('Could not load the balance. Check your connection and try again.');
     } finally {
@@ -117,13 +118,11 @@ export default function CircleWalletScreen() {
       ? 'Ready'
       : circle.status === 'checking'
         ? 'Checking…'
-        : circle.status === 'expo-go'
-          ? 'App only'
-          : circle.status === 'web'
-            ? 'Not on web'
-            : circle.status === 'not-configured'
-              ? 'Not set up'
-              : 'Not available';
+        : circle.status === 'web'
+          ? 'Not on web'
+          : circle.status === 'not-configured'
+            ? 'Not set up'
+            : 'Not available';
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>

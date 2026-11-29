@@ -6,7 +6,7 @@
  *  Errors are shown INLINE on the page. Never use Alert.alert here:
  *  on react-native-web Alert.alert is an empty no-op, so a failure used
  *  to look like a silent dead button (2026-11-26 bug). */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,6 +14,12 @@ import { COLORS } from '../theme';
 import { Btn, RiskNote, centeredContent } from '../components/ui';
 import { hasWallet, importWallet, isValidMnemonic, verifySessionPassword, IMPORT_STEP_LABELS } from '../lib/wallet';
 import type { ImportStep } from '../lib/wallet';
+import {
+  applyBoxText,
+  filledWordCount,
+  joinSeedPhrase,
+  parseSeedPhrase,
+} from '../lib/seedPhrase';
 import { isStorageDegraded } from '../lib/storage';
 import { useApp } from '../store/AppContext';
 
@@ -25,7 +31,36 @@ export default function ImportWallet() {
 
   const [method, setMethod] = useState<Method>('seed');
   const [name, setName] = useState('');
+  // Private-key method only — the seed-phrase method uses one input box
+  // per word below (see `words`), never a single textarea.
   const [secret, setSecret] = useState('');
+  // One box per word, starting at 12 and growing to 24 when a word lands
+  // past box 12 (see lib/seedPhrase). Pasting a whole phrase into any
+  // box distributes the words across the boxes automatically.
+  const [words, setWords] = useState<string[]>(() => Array(12).fill(''));
+  // Which word box is focused, for the mint focus ring.
+  const [focusedBox, setFocusedBox] = useState<number | null>(null);
+  const boxRefs = useRef<({ focus: () => void } | null)[]>([]);
+
+  function focusBox(index: number, count: number = words.length): void {
+    if (index < 0 || index >= count) return;
+    // Let the state update land before moving focus.
+    setTimeout(() => boxRefs.current[index]?.focus(), 0);
+  }
+
+  function handleWordChange(index: number, text: string): void {
+    const { words: next, advanceTo } = applyBoxText(words, index, text);
+    setWords(next);
+    // Pass the NEW box count: the grid may just have grown 12 → 24,
+    // and the old `words.length` would wrongly block focusing box 13.
+    if (advanceTo !== null) focusBox(advanceTo, next.length);
+  }
+
+  function handleWordKeyPress(index: number, key: string): void {
+    // Backspace on an empty box moves back to the previous box, so
+    // deleting across boxes feels like one phrase, not 24 fields.
+    if (key === 'Backspace' && words[index] === '' && index > 0) focusBox(index - 1);
+  }
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
@@ -51,13 +86,17 @@ export default function ImportWallet() {
     if (busy) return;
     setError('');
     setDegraded(false);
+    // The secret handed to importWallet: the joined per-word boxes for
+    // the seed-phrase method, the pasted key for the private-key method.
+    const importSecret = method === 'seed' ? joinSeedPhrase(words) : secret;
     if (method === 'seed') {
-      const words = secret.trim().split(/\s+/);
-      if (words.length < 12 || !isValidMnemonic(secret)) {
+      // Same validation as the old textarea — the joined phrase must be
+      // a valid 12- or 24-word mnemonic.
+      if (parseSeedPhrase(importSecret).length < 12 || !isValidMnemonic(importSecret)) {
         setError('Invalid seed phrase — check every word and the order, then try again.');
         return;
       }
-    } else if (secret.trim().length < 32) {
+    } else if (importSecret.trim().length < 32) {
       setError('Invalid private key — paste the full private key (with or without 0x).');
       return;
     }
@@ -76,7 +115,7 @@ export default function ImportWallet() {
         setError("That password doesn't unlock your current wallet — check it and try again.");
         return;
       }
-      await importWallet(secret, password, name, {
+      await importWallet(importSecret, password, name, {
         onProgress: (s) => setStep(s),
         // Default 90s overall timeout lives in importWallet; on expiry
         // it throws `Import timed out at <step>` into this catch.
@@ -123,15 +162,51 @@ export default function ImportWallet() {
           onChangeText={setName}
         />
         <Text style={styles.label}>{method === 'seed' ? 'Recovery Phrase' : 'Private Key'}</Text>
-        <TextInput
-          style={[styles.input, styles.multiline]}
-          multiline
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder={method === 'seed' ? 'Enter your 12 or 24-word Recovery Phrase…' : 'Enter your private key (0x…)…'}
-          value={secret}
-          onChangeText={setSecret}
-        />
+        {method === 'seed' ? (
+          <>
+            <Text style={styles.wordCount}>
+              {filledWordCount(words)} of {words.length} words — type or paste your phrase, one word per box.
+            </Text>
+            <View style={styles.wordGrid}>
+              {words.map((word, i) => (
+                <View key={i} style={[styles.wordCell, focusedBox === i && styles.wordCellFocused]}>
+                  <Text style={styles.wordNum}>{i + 1}</Text>
+                  <TextInput
+                    ref={(r) => {
+                      boxRefs.current[i] = r;
+                    }}
+                    style={styles.wordInput}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    returnKeyType={i === words.length - 1 ? 'done' : 'next'}
+                    blurOnSubmit={false}
+                    placeholder="word"
+                    placeholderTextColor={COLORS.textMuted}
+                    value={word}
+                    onChangeText={(text) => handleWordChange(i, text)}
+                    onKeyPress={({ nativeEvent }) => handleWordKeyPress(i, nativeEvent.key)}
+                    onFocus={() => setFocusedBox(i)}
+                    onBlur={() => setFocusedBox((v) => (v === i ? null : v))}
+                    onSubmitEditing={() => {
+                      if (i < words.length - 1) focusBox(i + 1);
+                    }}
+                  />
+                </View>
+              ))}
+            </View>
+          </>
+        ) : (
+          <TextInput
+            style={[styles.input, styles.multiline]}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="Enter your private key (0x…)…"
+            value={secret}
+            onChangeText={setSecret}
+          />
+        )}
         <Text style={styles.label}>{hasExistingWallet ? 'Your current app password' : 'Set a new session password'}</Text>
         <TextInput
           style={styles.input}
@@ -204,4 +279,21 @@ const styles = StyleSheet.create({
     marginTop: 12,
     padding: 10,
   },
+  wordCell: {
+    alignItems: 'center',
+    backgroundColor: COLORS.bgMuted,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    width: '31.5%',
+  },
+  wordCellFocused: { borderColor: COLORS.mint, borderWidth: 1.5 },
+  wordCount: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 6 },
+  wordGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  wordInput: { flex: 1, fontSize: 13, paddingVertical: 8 },
+  wordNum: { color: COLORS.textMuted, fontSize: 11, fontWeight: '700', width: 16 },
 });

@@ -144,3 +144,32 @@ describe('signing flow wiring (source guarantees)', () => {
     expect(src).not.toContain('updateSettings({ biometrics: v })');
   });
 });
+
+describe('a successful scan is terminal — no password after the fingerprint', () => {
+  it('after a passed scan the password field is never shown for that attempt', () => {
+    const src = read('components/AuthModal.tsx');
+    const afterRead = src.slice(src.indexOf('await readBiometricSessionPassword()'));
+    // Completes through the stored password when one exists.
+    expect(afterRead).toContain('onAuthenticated(stored, true)');
+    // With nothing stored, the attempt ends with a plain message —
+    // the password form is never armed after a successful scan.
+    expect(afterRead).toContain('setBioSetupNeeded(true)');
+    expect(afterRead).not.toContain('setFormVisible(true)');
+  });
+
+  it('the setup-needed state explains the one-time setup in plain language and offers only Close', () => {
+    const src = read('components/AuthModal.tsx');
+    expect(src).toContain('bioSetupNeeded');
+    expect(src).toContain('fingerprint signing isn’t set up yet');
+    expect(src).toContain('Unlock with your password once to set it up.');
+    expect(src).toContain('label="Close"');
+  });
+
+  it('a failed or cancelled scan still falls back to the password field', () => {
+    const src = read('components/AuthModal.tsx');
+    // Only a FAILED scan arms the form — the !ok branch.
+    expect(src).toContain('if (!ok) {');
+    expect(src).toContain('setBioFailed(true)');
+    expect(src).toContain("Authentication didn't work. Try again.");
+  });
+});

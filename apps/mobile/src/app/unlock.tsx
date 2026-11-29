@@ -18,7 +18,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Fingerprint, Lock } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn, centeredContent } from '../components/ui';
-import { unlockWallet } from '../lib/wallet';
+import { saveBiometricSessionPassword, unlockWallet } from '../lib/wallet';
 import { kvDelete, kvGet, kvSet } from '../lib/storage';
 import { useApp } from '../store/AppContext';
 
@@ -141,6 +141,12 @@ export default function Unlock() {
         setError('No wallet on this device — create or import a wallet first.');
         return;
       }
+      // Seed the stored session-password copy so the first fingerprint
+      // sign after this unlock does not fall through to the password
+      // field: AuthModal treats a passed scan as terminal and never
+      // shows the password field after it, so without a stored copy
+      // the attempt would end with a setup message instead of signing.
+      if (settings.biometrics) void saveBiometricSessionPassword(password);
       // A successful unlock clears the stored failure count.
       void kvDelete(LOCKOUT_KEY);
       setFails(0);

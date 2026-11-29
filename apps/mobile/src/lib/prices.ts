@@ -155,6 +155,40 @@ export async function fetchMajorPrices(
 // DexScreener (no key) — token market data, by chain slug + token address.
 // ---------------------------------------------------------------------------
 
+/** USD-pegged stablecoins. Their DexScreener price must sit near the
+ *  $1 peg — a USD stable "trading" at $0.02 or $1.64 is a bad feed,
+ *  not a real price (see isPlausibleDexPrice below). EURC is
+ *  EUR-pegged (~$1.16) and is deliberately NOT in this set. */
+export const USD_PEGGED_STABLECOIN_SYMBOLS = new Set([
+  'USDC',
+  'USDT',
+  'DAI',
+  'USDE',
+  'FDUSD',
+  'TUSD',
+  'USDP',
+]);
+
+/** True when a DexScreener price is plausible for the pair's base
+ *  token. DexScreener's priceUsd is the BASE token's price, so a
+ *  USD-pegged stable must be near $1: outside $0.90–$1.10 the pool
+ *  is a broken / manipulated feed and the price must be rejected so
+ *  the caller falls back (CoinGecko / GeckoTerminal) instead of
+ *  showing a wrong price. A genuine depeg is still shown correctly:
+ *  every pool would read the same depegged price, all are rejected,
+ *  and the fallback reports the real price. Non-stables only need a
+ *  finite positive price. */
+export function isPlausibleDexPrice(symbol: string | null | undefined, priceUsd: number | null): boolean {
+  if (priceUsd === null || !Number.isFinite(priceUsd) || priceUsd <= 0) return false;
+  const s = (symbol ?? '').trim().toUpperCase();
+  if (USD_PEGGED_STABLECOIN_SYMBOLS.has(s)) return priceUsd >= 0.9 && priceUsd <= 1.1;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// DexScreener (no key) — token market data, by chain slug + token address.
+// ---------------------------------------------------------------------------
+
 export async function fetchDexScreenerToken(
   chainId: string,
   address: string,
@@ -167,29 +201,53 @@ export async function fetchDexScreenerToken(
     if (!res.ok) return null;
     const json = await res.json();
     const pairs: unknown[] = Array.isArray(json?.pairs) ? json.pairs : [];
-    // Prefer a pair on the requested chain, then the highest-liquidity pair.
-    const onChain = pairs.filter(
-      (p) => (p as { chainId?: string }).chainId === chain.dexScreenerChainId,
-    );
-    const pool = [...onChain, ...pairs].sort(
-      (a, b) =>
-        Number((b as { liquidity?: { usd?: number } }).liquidity?.usd ?? 0) -
-        Number((a as { liquidity?: { usd?: number } }).liquidity?.usd ?? 0),
-    )[0] as
-      | {
-          baseToken?: { symbol?: string; name?: string; address?: string };
-          priceUsd?: string;
-          priceNative?: string;
-          priceChange?: { h1?: number; h24?: number };
-          marketCap?: number;
-          liquidity?: { usd?: number };
-          volume?: { h24?: number };
-          txns?: { h24?: { buys?: number; sells?: number } };
-          pairAddress?: string;
-          dexId?: string;
-          url?: string;
+    // The requested token MUST be the pair's base token: DexScreener's
+    // priceUsd is the BASE token's price, and /tokens/<address> also
+    // returns pairs where our token is the QUOTE (e.g. FNAE/USDC,
+    // COAI/USDC, GOATED/USDC for BNB USDC). Taking the highest-
+    // liquidity pair regardless made BNB USDC show another token's
+    // price ($0.0198 on the phone — GOATED's price at the time;
+    // $55.99, FNAE's price, live 2026-11-29) while USDT on the same
+    // screen was correct ($0.9988, its top pair has USDT as base).
+    // Among base-matching pairs, highest liquidity first — but a pair
+    // whose price fails the plausibility check is skipped, not used:
+    // the top USDC-base pair live 2026-11-29 is a "metric" USDC/USDT
+    // pool priced at $1.64 (+64% in 24h) — a broken feed. Skipping it
+    // lands on the liquid Uniswap USDC/USDT pool at ~$1.0009, and
+    // when no base pair passes, null lets the caller fall back
+    // (GeckoTerminal / CoinGecko) instead of showing a wrong price.
+    type DexPair = {
+      chainId?: string;
+      baseToken?: { symbol?: string; name?: string; address?: string };
+      priceUsd?: string;
+      priceNative?: string;
+      priceChange?: { h1?: number; h24?: number };
+      marketCap?: number;
+      liquidity?: { usd?: number };
+      volume?: { h24?: number };
+      txns?: { h24?: { buys?: number; sells?: number } };
+      pairAddress?: string;
+      dexId?: string;
+      url?: string;
+    };
+    const all = pairs as DexPair[];
+    // On-chain pairs first, then the rest — each pair once (deduped
+    // by pair address), and only pairs whose base token IS the
+    // requested token (see above).
+    const seen = new Set<string>();
+    const candidates = [...all.filter((p) => p.chainId === chain.dexScreenerChainId), ...all]
+      .filter((p) => {
+        const key = (p.pairAddress ?? '').toLowerCase();
+        if (key) {
+          if (seen.has(key)) return false;
+          seen.add(key);
         }
-      | undefined;
+        return p.baseToken?.address?.toLowerCase() === address.toLowerCase();
+      })
+      .sort(
+        (a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0),
+      );
+    const pool = candidates.find((p) => isPlausibleDexPrice(p.baseToken?.symbol, num(p.priceUsd)));
     if (!pool) return null;
     const buys = pool.txns?.h24?.buys ?? null;
     const sells = pool.txns?.h24?.sells ?? null;
@@ -407,9 +465,12 @@ export async function fetchCoinGeckoCandles(coingeckoId: string, tf: ChartTimefr
   }
 }
 
-/** Pair addresses for a token, highest liquidity first (same ordering
- *  as fetchDexScreenerToken's top-pair pick). Used as fallback candidates
- *  when the top pair's Gecko base is not the requested token. */
+/** Pair addresses for a token, highest liquidity first. Only pairs
+ *  whose BASE token is the requested token are returned: the candle
+ *  code only trusts a pool whose Gecko base is the token, so a pair
+ *  where our token is the quote could never price it and would only
+ *  burn GeckoTerminal calls (30/min free tier). Same ordering as
+ *  fetchDexScreenerToken's pick. */
 export async function fetchDexScreenerPairs(chainId: string, address: string): Promise<string[]> {
   const chain = getChain(chainId);
   try {
@@ -419,17 +480,21 @@ export async function fetchDexScreenerPairs(chainId: string, address: string): P
     if (!res.ok) return [];
     const json = await res.json();
     const pairs: unknown[] = Array.isArray(json?.pairs) ? json.pairs : [];
-    const onChain = pairs.filter(
-      (p) => (p as { chainId?: string }).chainId === chain.dexScreenerChainId,
-    );
-    return [...onChain, ...pairs]
+    const seen = new Set<string>();
+    return (pairs as { chainId?: string; baseToken?: { address?: string }; liquidity?: { usd?: number }; pairAddress?: string }[])
+      .filter((p) => p.chainId === chain.dexScreenerChainId)
+      .filter((p) => p.baseToken?.address?.toLowerCase() === address.toLowerCase())
       .sort(
         (a, b) =>
-          Number((b as { liquidity?: { usd?: number } }).liquidity?.usd ?? 0) -
-          Number((a as { liquidity?: { usd?: number } }).liquidity?.usd ?? 0),
+          Number(b.liquidity?.usd ?? 0) -
+          Number(a.liquidity?.usd ?? 0),
       )
-      .map((p) => (p as { pairAddress?: string }).pairAddress ?? '')
-      .filter(Boolean);
+      .map((p) => p.pairAddress ?? '')
+      .filter((a) => {
+        if (!a || seen.has(a.toLowerCase())) return false;
+        seen.add(a.toLowerCase());
+        return true;
+      });
   } catch {
     return [];
   }

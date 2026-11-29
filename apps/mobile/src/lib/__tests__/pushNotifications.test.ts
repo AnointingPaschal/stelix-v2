@@ -4,15 +4,20 @@
  * and tap routing. The real expo-notifications module is never loaded
  * here: every test injects a fake API and a fake fetch.
  */
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   EAS_PROJECT_ID,
   PUSH_LAST_REGISTERED_KEY,
+  PUSH_PERMISSION_ASKED_KEY,
   PUSH_TOKEN_KEY,
   buildPushRegisterPayload,
   decidePushToggle,
   ensurePushRegistration,
   getPushPermission,
   getPushProjectId,
+  hasAskedPushPermission,
+  promptForPushPermissionOnce,
   registerPushToken,
   requestPushPermission,
   routeDataForAlert,
@@ -22,6 +27,8 @@ import {
   type PushDeps,
 } from '../pushNotifications';
 import { kvDelete } from '../storage';
+
+const SRC = path.resolve(__dirname, '..', '..');
 
 const TOKEN = 'ExponentPushToken[test-token-123]';
 const WALLET = '0xCca907AE079DB7638A4d2D3e82defaea5FBDF383';
@@ -58,6 +65,7 @@ function makeFetch(status = 200, ok = true): jest.Mock {
 beforeEach(async () => {
   await kvDelete(PUSH_LAST_REGISTERED_KEY);
   await kvDelete(PUSH_TOKEN_KEY);
+  await kvDelete(PUSH_PERMISSION_ASKED_KEY);
 });
 
 describe('buildPushRegisterPayload', () => {
@@ -206,6 +214,73 @@ describe('permission flow', () => {
   it('falls back to the app.json project id when expo-constants cannot be read', async () => {
     expect(await getPushProjectId({})).toBe(EAS_PROJECT_ID);
     expect(await getPushProjectId({ projectIdReader: async () => 'custom-project-id' })).toBe('custom-project-id');
+  });
+});
+
+describe('promptForPushPermissionOnce — first Home visit only', () => {
+  it('prompts once when undecided, then never again', async () => {
+    const api = makeApi();
+    const deps = { notificationsApi: api };
+    await expect(promptForPushPermissionOnce(deps)).resolves.toEqual({ prompted: true, permission: 'granted' });
+    expect(api.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(await hasAskedPushPermission()).toBe(true);
+    // Second visit: no second prompt, even with a fresh api.
+    const api2 = makeApi();
+    await expect(promptForPushPermissionOnce({ notificationsApi: api2 })).resolves.toEqual({
+      prompted: false,
+      permission: 'undetermined',
+    });
+    expect(api2.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('never prompts when permission is already granted or denied — and still records the ask', async () => {
+    const granted = makeApi({ getPermissionsAsync: jest.fn(async () => ({ status: 'granted' })) });
+    await expect(promptForPushPermissionOnce({ notificationsApi: granted })).resolves.toEqual({
+      prompted: false,
+      permission: 'granted',
+    });
+    expect(granted.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(await hasAskedPushPermission()).toBe(true);
+
+    await kvDelete(PUSH_PERMISSION_ASKED_KEY);
+    const denied = makeApi({ getPermissionsAsync: jest.fn(async () => ({ status: 'denied' })) });
+    await expect(promptForPushPermissionOnce({ notificationsApi: denied })).resolves.toEqual({
+      prompted: false,
+      permission: 'denied',
+    });
+    expect(denied.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(await hasAskedPushPermission()).toBe(true);
+  });
+
+  it('a failed request still records the ask, so it never nags on later visits', async () => {
+    const api = makeApi({
+      requestPermissionsAsync: jest.fn(async () => {
+        throw new Error('native prompt failed');
+      }),
+    });
+    await expect(promptForPushPermissionOnce({ notificationsApi: api })).resolves.toEqual({
+      prompted: true,
+      permission: 'undetermined',
+    });
+    expect(await hasAskedPushPermission()).toBe(true);
+    const api2 = makeApi();
+    await expect(promptForPushPermissionOnce({ notificationsApi: api2 })).resolves.toEqual({
+      prompted: false,
+      permission: 'undetermined',
+    });
+    expect(api2.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe('Home asks once (source guarantee)', () => {
+  it('Home prompts through promptForPushPermissionOnce on focus, only with a wallet and alerts on', () => {
+    const src = fs.readFileSync(path.join(SRC, 'app/(tabs)/index.tsx'), 'utf8');
+    expect(src).toContain('promptForPushPermissionOnce');
+    expect(src).toContain('if (!walletAddress || !settings.pushEnabled) return;');
+    // The once-helper owns the flag — Home never asks the system
+    // directly and never re-prompts.
+    expect(src).not.toContain('requestPushPermission');
+    expect(src).not.toContain('requestPermissionsAsync');
   });
 });
 

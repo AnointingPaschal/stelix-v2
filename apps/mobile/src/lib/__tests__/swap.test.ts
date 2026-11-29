@@ -69,6 +69,15 @@ describe('executeSwap refusals — never a fake swap', () => {
     ).rejects.toThrow(/Swaps are not available on Arc yet/);
   });
 
+  it('refuses Arc Testnet too — both Arc ids are Arc (isArcChainId)', async () => {
+    await expect(
+      executeSwap(
+        fakeSigner,
+        makeQuote({ chainId: 'arc', fromTokenAddress: '0x3600000000000000000000000000000000000000', toTokenAddress: USDT_BNB }),
+      ),
+    ).rejects.toThrow(/Swaps are not available on Arc yet/);
+  });
+
   it('refuses Solana — no EVM execution path', async () => {
     await expect(
       executeSwap(fakeSigner, makeQuote({ chainId: 'solana' })),

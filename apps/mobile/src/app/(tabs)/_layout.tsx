@@ -8,7 +8,12 @@ import { COLORS } from '../../theme';
  *  token-detail BUY/SELL bar) but is not a tab, as in v1 for Vault.
  *  Vault Hub stays a route (reachable from Discipline / lock links) but is
  *  not a tab, as in v1. Launchpad is admin-only (apps/admin Launchpad
- *  Manager) and has no tab, screen or link in the wallet. */
+ *  Manager) and has no tab, screen or link in the wallet.
+ *
+ *  Icons: one family (lucide-react-native), one stroke width (2), one
+ *  size (the tab bar's). The glyphs match components/AppShell.tsx
+ *  BottomNav (stack screens) exactly, so the nav never changes its
+ *  look between tab and stack screens. */
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   return (
@@ -30,35 +35,35 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: 'Home',
-          tabBarIcon: ({ color, size }) => <Home size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Home size={size} strokeWidth={2} color={color} />,
         }}
       />
       <Tabs.Screen
         name="bridge"
         options={{
           title: 'Bridge',
-          tabBarIcon: ({ color, size }) => <ArrowDownUp size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <ArrowDownUp size={size} strokeWidth={2} color={color} />,
         }}
       />
       <Tabs.Screen
         name="discover"
         options={{
           title: 'Discover',
-          tabBarIcon: ({ color, size }) => <Compass size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Compass size={size} strokeWidth={2} color={color} />,
         }}
       />
       <Tabs.Screen
         name="history"
         options={{
           title: 'History',
-          tabBarIcon: ({ color, size }) => <History size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <History size={size} strokeWidth={2} color={color} />,
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: 'Settings',
-          tabBarIcon: ({ color, size }) => <SettingsIcon size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <SettingsIcon size={size} strokeWidth={2} color={color} />,
         }}
       />
       <Tabs.Screen name="vault" options={{ href: null }} />

@@ -13,19 +13,12 @@ const config = getDefaultConfig(__dirname);
 // Only watch this app folder, never the monorepo root.
 config.watchFolders = [__dirname];
 
-// Circle SDK: NEVER bundle @circle-fin/w3s-pw-react-native-sdk in
-// Expo Go. Its JS calls requireNativeModule('ProgrammablewalletRnSdk')
-// at module load, Metro preloads bundled modules, and Expo Go does
-// not ship that native module — the app crashed on launch with
-// "Cannot find native module 'ProgrammablewalletRnSdk'" (2026-11-27).
-// The package is uninstalled and loadCircleSdk() in src/lib/circle.ts
-// is a stub that never imports it; this blockList is the second line
-// of defence so a stray import can never re-enter the bundle.
-// Circle is EAS-build only; re-add the package + plugins for that
-// build, never for Expo Go.
-config.resolver = {
-  ...config.resolver,
-  blockList: [/node_modules\/@circle-fin\/w3s-pw-react-native-sdk\/.*/],
-};
-
+// Circle SDK: INSTALLED again (2026-11-29, @circle-fin/
+// w3s-pw-react-native-sdk 2.2.9) for the EAS build — the old
+// blockList below was removed so Metro can bundle it there. The SDK
+// is only ever loaded by a dynamic import in src/lib/circle.ts
+// (loadCircleSdk), never statically. Expo Go does not ship the
+// native module, so Circle stays unavailable there; that breakage is
+// expected and accepted by the user — the EAS build is the
+// supported path.
 module.exports = config;

@@ -14,15 +14,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Eye,
   EyeOff,
   History,
   Lock,
-  TrendingUp,
 } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
+import { promptForPushPermissionOnce } from '../../lib/pushNotifications';
 import { fmtNum, fmtPct, fmtPrice, fmtUsd, shortAddress } from '../../lib/format';
 import { loadWatchlist, resolveWatchlistEntries, type WatchlistEntry } from '../../lib/watchlist';
 import { addImportedToken, calcPortfolioPnl, removeImportedToken, sortMyAssets, visibleTokens, type TokenBalance } from '../../lib/balances';
@@ -43,7 +44,7 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
 
 export default function Home() {
-  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances } = useApp();
+  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances, settings } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -76,6 +77,29 @@ export default function Home() {
     }, [tokens]),
   );
   const visible = visibleTokens(sortMyAssets(tokens, chain), showSpam);
+  // Notification permission, once ever: the first Home visit after a
+  // wallet exists. Never on onboarding / unlock (no wallet there yet),
+  // never again after the first ask — the flag lives in storage (see
+  // lib/pushNotifications.ts promptForPushPermissionOnce). Skipped
+  // while alerts are off in Settings; the Settings toggles stay wired
+  // exactly as they are. The short delay lets the screen settle after
+  // the unlock transition before the system prompt appears; leaving
+  // Home inside it cancels this visit's attempt, and the next visit
+  // retries (the flag is only set once the prompt has run).
+  useFocusEffect(
+    useCallback(() => {
+      if (!walletAddress || !settings.pushEnabled) return;
+      let cancelled = false;
+      const t = setTimeout(() => {
+        if (cancelled) return;
+        void promptForPushPermissionOnce();
+      }, 500);
+      return () => {
+        cancelled = true;
+        clearTimeout(t);
+      };
+    }, [walletAddress, settings.pushEnabled]),
+  );
   // Latest admin announcement for this chain (audience 'all' or this
   // chain's slug), unless dismissed. Maintenance scope 'wallet' shows a
   // banner here too (scope 'all' replaces the whole screen instead).
@@ -242,15 +266,15 @@ export default function Home() {
 
       <Card style={styles.actionsCard}>
         <View style={styles.actions}>
-          <Action icon={<ArrowUpRight size={20} color="#fff" />} label="Send" onPress={() => router.push('/send')} />
+          <Action icon={<ArrowUpRight size={20} strokeWidth={2} color="#fff" />} label="Send" onPress={() => router.push('/send')} />
           <View style={styles.actionDiv} />
-          <Action icon={<ArrowDownLeft size={20} color="#fff" />} label="Receive" onPress={() => router.push('/receive')} />
+          <Action icon={<ArrowDownLeft size={20} strokeWidth={2} color="#fff" />} label="Receive" onPress={() => router.push('/receive')} />
           <View style={styles.actionDiv} />
-          <Action icon={<TrendingUp size={20} color="#fff" />} label="Swap" onPress={() => router.push('/(tabs)/swap')} />
+          <Action icon={<ArrowLeftRight size={20} strokeWidth={2} color="#fff" />} label="Swap" onPress={() => router.push('/(tabs)/swap')} />
           <View style={styles.actionDiv} />
-          <Action icon={<History size={20} color="#fff" />} label="History" onPress={() => router.push('/(tabs)/history')} />
+          <Action icon={<History size={20} strokeWidth={2} color="#fff" />} label="History" onPress={() => router.push('/(tabs)/history')} />
           <View style={styles.actionDiv} />
-          <Action icon={<Lock size={20} color="#fff" />} label="Discipline" onPress={() => router.push('/discipline')} />
+          <Action icon={<Lock size={20} strokeWidth={2} color="#fff" />} label="Discipline" onPress={() => router.push('/discipline')} />
         </View>
       </Card>
 

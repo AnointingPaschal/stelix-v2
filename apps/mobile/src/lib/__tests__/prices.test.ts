@@ -9,7 +9,10 @@ import {
   ema,
   fetchCandlesForTfWithMeta,
   fetchCandlesWithMeta,
+  fetchDexScreenerPairs,
+  fetchDexScreenerToken,
   indicatorsFromCandles,
+  isPlausibleDexPrice,
   isStablecoinSymbol,
   lastEma,
   parseOhlcv,
@@ -247,5 +250,101 @@ describe('stablecoins — USDC/USDT are not scored like DEX tokens', () => {
     );
     expect(card).toContain('Pegged to USD');
     expect(card).toContain('Not applicable for a stablecoin');
+  });
+});
+
+describe('DexScreener price — base token only, stablecoin peg band', () => {
+  // Live-shaped DexScreener payload for BNB USDC (0x8AC7…), verified
+  // live 2026-11-29: the highest-liquidity pairs have USDC as the
+  // QUOTE token (FNAE/USDC $2.99M, COAI/USDC $1.42M, GOATED/USDC
+  // $423k at $0.0198 — the exact price the phone showed for USDC),
+  // and the top USDC-as-base pair is a broken "metric" USDC/USDT
+  // pool at $1.64 (+64% in 24h). The correct price is the liquid
+  // Uniswap USDC/USDT pool at ~$1.0009.
+  const USDC_BNB = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
+  const FNAE = '0x85914464dbFc3E61ce4716f23E5d7616eDC181aF';
+  const COAI = '0x0A8D6C86e1bcE73fE4D0bD531e1a567306836EA5';
+  const GOATED = '0x5D7909f951436D4e6974D841316057dF3a622962';
+  function dsPair(over: Record<string, unknown>): Record<string, unknown> {
+    return {
+      chainId: 'bsc',
+      dexId: 'pancakeswap',
+      txns: { h24: { buys: 10, sells: 10 } },
+      volume: { h24: 1000 },
+      priceChange: { h24: 0.01 },
+      marketCap: 1000000,
+      liquidity: { usd: 1000 },
+      ...over,
+    };
+  }
+  const usdcPayload = {
+    pairs: [
+      // USDC as QUOTE — another token's price, must never be used.
+      dsPair({ pairAddress: '0x3b5656ccBC2Dc3c6DfE68c311236017248aaE26a', baseToken: { address: FNAE, name: 'FintechAI Ecosystem', symbol: 'FNAE' }, quoteToken: { address: USDC_BNB, symbol: 'USDC' }, priceUsd: '55.99', priceNative: '55.9943', liquidity: { usd: 2996789.53 } }),
+      dsPair({ pairAddress: '0x778121B464151FE5d931587c457E48FcAaA0dc7A', baseToken: { address: COAI, name: 'ChainOpera AI', symbol: 'COAI' }, quoteToken: { address: USDC_BNB, symbol: 'USDC' }, priceUsd: '0.1588', priceNative: '0.1588', liquidity: { usd: 1419116.9 } }),
+      dsPair({ pairAddress: '0xc744be8190e2A4d9058294AfE86d43ad9FB118e7', baseToken: { address: GOATED, name: 'Goat Network', symbol: 'GOATED' }, quoteToken: { address: USDC_BNB, symbol: 'USDC' }, priceUsd: '0.0198', priceNative: '0.0198', liquidity: { usd: 423329.21 } }),
+      // USDC as base, broken feed — $1.64 for a USD stable, must be skipped.
+      dsPair({ pairAddress: '0xb3aDeb4a72948f68CcdC8C958a0bE4BCEa3C0677', baseToken: { address: USDC_BNB, name: 'Binance Bridged USDC (BNB Smart Chain)', symbol: 'USDC' }, quoteToken: { address: USDT, symbol: 'USDT' }, priceUsd: '1.64', priceNative: '1.6455', priceChange: { h24: 64.43 }, liquidity: { usd: 1634761.92 } }),
+      // USDC as base, correct — the liquid Uniswap USDC/USDT pool.
+      dsPair({ pairAddress: '0x628ea54a6450645d2bb7b2911c8c6f3d7f3944c2f4703c259a1b85bf5569870b', baseToken: { address: USDC_BNB, name: 'Binance Bridged USDC (BNB Smart Chain)', symbol: 'USDC' }, quoteToken: { address: USDT, symbol: 'USDT' }, priceUsd: '1.00086', priceNative: '1.0008666', liquidity: { usd: 252371.55 } }),
+      dsPair({ pairAddress: '0xf8c7b3c122f31aec155c6beb0c1c78a5e74208358a840cadfbc6129b59391850', baseToken: { address: USDC_BNB, name: 'Binance Bridged USDC (BNB Smart Chain)', symbol: 'USDC' }, quoteToken: { address: USDT, symbol: 'USDT' }, priceUsd: '1.00086', priceNative: '1.0008684', liquidity: { usd: 235222.02 } }),
+    ],
+  };
+  const usdtPayload = {
+    pairs: [
+      dsPair({ pairAddress: '0x4f31Fa980a675570939B737Ebdde0471a4Be40Eb', baseToken: { address: USDT, name: 'Tether USD', symbol: 'USDT' }, quoteToken: { address: WBNB, symbol: 'WBNB' }, priceUsd: '0.9988', priceNative: '0.9988', liquidity: { usd: 35672572.55 } }),
+    ],
+  };
+
+  it('isPlausibleDexPrice: a USD stable outside $0.90–$1.10 is a broken feed', () => {
+    expect(isPlausibleDexPrice('USDC', 1.64)).toBe(false);
+    expect(isPlausibleDexPrice('USDC', 0.0198)).toBe(false);
+    expect(isPlausibleDexPrice('USDT', 55.99)).toBe(false);
+    expect(isPlausibleDexPrice('USDC', 1.0)).toBe(true);
+    expect(isPlausibleDexPrice('USDC', 0.9997)).toBe(true);
+    // A genuine depeg is also rejected here — the CoinGecko fallback
+    // then reports the real depegged price, so it is still shown.
+    expect(isPlausibleDexPrice('USDC', 0.87)).toBe(false);
+    expect(isPlausibleDexPrice('USDC', null)).toBe(false);
+    // EURC is EUR-pegged, not USD-banded.
+    expect(isPlausibleDexPrice('EURC', 1.16)).toBe(true);
+    // Non-stables only need a finite positive price.
+    expect(isPlausibleDexPrice('WKC', 0.0000000397)).toBe(true);
+    expect(isPlausibleDexPrice('BNB', 552.09)).toBe(true);
+    expect(isPlausibleDexPrice('GTAN', 0)).toBe(false);
+  });
+
+  it('BNB USDC resolves to ~$1.00 — never another token’s price, never the $1.64 pool', async () => {
+    mockFetch([[USDC_BNB, usdcPayload]]);
+    const d = await fetchDexScreenerToken('bnb', USDC_BNB);
+    expect(d).not.toBeNull();
+    expect(d?.symbol).toBe('USDC');
+    expect(d?.priceUsd).toBeCloseTo(1.00086, 4);
+    expect(d?.pairAddress?.toLowerCase()).toBe('0x628ea54a6450645d2bb7b2911c8c6f3d7f3944c2f4703c259a1b85bf5569870b');
+  });
+
+  it('BNB USDC is null (falls back to CoinGecko/GeckoTerminal) when every pair has it as quote', async () => {
+    mockFetch([[USDC_BNB, { pairs: usdcPayload.pairs.slice(0, 3) }]]);
+    const d = await fetchDexScreenerToken('bnb', USDC_BNB);
+    expect(d).toBeNull();
+  });
+
+  it('BNB USDT still resolves to ~$0.9988 from its base pair', async () => {
+    mockFetch([[USDT, usdtPayload]]);
+    const d = await fetchDexScreenerToken('bnb', USDT);
+    expect(d?.priceUsd).toBeCloseTo(0.9988, 4);
+    expect(d?.symbol).toBe('USDT');
+  });
+
+  it('fetchDexScreenerPairs returns base-matching pairs only, highest liquidity first', async () => {
+    mockFetch([[USDC_BNB, usdcPayload]]);
+    const pairs = await fetchDexScreenerPairs('bnb', USDC_BNB);
+    expect(pairs).toEqual([
+      '0xb3aDeb4a72948f68CcdC8C958a0bE4BCEa3C0677',
+      '0x628ea54a6450645d2bb7b2911c8c6f3d7f3944c2f4703c259a1b85bf5569870b',
+      '0xf8c7b3c122f31aec155c6beb0c1c78a5e74208358a840cadfbc6129b59391850',
+    ]);
+    // No quote-token pair (FNAE/COAI/GOATED) is ever a candle candidate.
+    expect(pairs.some((p) => p.toLowerCase().startsWith('0x3b5656'))).toBe(false);
   });
 });

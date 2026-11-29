@@ -208,20 +208,6 @@ describe('History admin controls (parseHistorySettings)', () => {
   });
 });
 
-describe('Top-holdings wallet address (smcDaoWallet)', () => {
-  const wallet = '0x1111111111111111111111111111111111111111';
-  it('parses a well-formed address from the sync payload', () => {
-    expect(parseAdminSync(syncBody({ smcDaoWallet: wallet }))?.smcDaoWallet).toBe(wallet);
-  });
-
-  it('is null when the field is absent, blank, or malformed — the tab shows its empty state', () => {
-    expect(parseAdminSync(syncBody())?.smcDaoWallet).toBeNull();
-    expect(parseAdminSync(syncBody({ smcDaoWallet: '' }))?.smcDaoWallet).toBeNull();
-    expect(parseAdminSync(syncBody({ smcDaoWallet: 'not-an-address' }))?.smcDaoWallet).toBeNull();
-    expect(parseAdminSync(syncBody({ smcDaoWallet: '0x1234' }))?.smcDaoWallet).toBeNull();
-  });
-});
-
 describe('fetchAdminSync', () => {
   const realFetch = global.fetch;
   afterEach(() => {

@@ -193,6 +193,51 @@ export async function hasAskedPushPermission(): Promise<boolean> {
   }
 }
 
+export interface PromptPushPermissionOnceResult {
+  /** True only when this call ran the one-time request path (the
+   *  system permission was still undecided). */
+  prompted: boolean;
+  permission: PushPermissionState;
+}
+
+/**
+ * Ask for notification permission at most ONCE ever — the first Home
+ * visit after a wallet exists. Later visits never prompt again, and
+ * neither does a visit after the user already decided in system
+ * settings: the "asked" flag is written even when permission is
+ * already granted or denied (no prompt is shown then), and even when
+ * the request itself fails, so a flaky first attempt can never nag on
+ * every visit. Never throws.
+ */
+export async function promptForPushPermissionOnce(
+  deps?: PushDeps,
+): Promise<PromptPushPermissionOnceResult> {
+  try {
+    if (await hasAskedPushPermission()) {
+      return { prompted: false, permission: await getPushPermission(deps) };
+    }
+  } catch {
+    // A storage read failure must not block the prompt — fall through
+    // and ask; the flag write below still records the attempt.
+  }
+  let permission = await getPushPermission(deps);
+  let prompted = false;
+  if (permission === 'undetermined') {
+    permission = await requestPushPermission(deps);
+    prompted = true;
+  }
+  // Record the ask whatever happened — granted, denied, or failed —
+  // so this runs at most once ever.
+  try {
+    await kvSet(PUSH_PERMISSION_ASKED_KEY, '1');
+  } catch {
+    // The flag write failing only matters if it keeps failing; the
+    // system prompt itself is once-per-decision on iOS/Android (a
+    // denied permission never re-prompts), so this stays safe.
+  }
+  return { prompted, permission };
+}
+
 /**
  * The Expo push token for this device+project, or null when permission
  * is not granted / push is unavailable (web, simulator without

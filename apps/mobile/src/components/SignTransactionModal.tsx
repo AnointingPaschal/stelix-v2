@@ -19,28 +19,33 @@
  *   2. Auth, on tapping the action button — a SEPARATE modal
  *      (components/AuthModal.tsx) opens: fingerprint / face first
  *      when biometrics are enabled, otherwise the password field. The
- *      confirm modal holds no password field and no signing error.
+ *      confirm modal holds no password field; a non-auth signing error
+ *      is shown inline with a one-tap retry (see step 3).
  *   3. Sign & Send — the transaction is signed and sent; the modal
  *      shows sending, then success with the tx hash + explorer link.
- *      A failed sign reopens the auth modal with one plain, non-red
- *      message and a retry — never the raw error, never a red
- *      failure banner in this modal. Recording the tx in History /
- *      refreshing balances after the send is best-effort: the money
- *      already moved, so a failure there can never masquerade as a
- *      failed signing. Closing the modal cancels — nothing is sent.
+ *      A failed sign shows one plain, non-red message — a wrong
+ *      password reopens the auth modal, any other failure (network,
+ *      gas, revert) shows inline with a one-tap retry that reuses
+ *      the credentials already proved for this attempt, so the user
+ *      is never asked to authenticate twice for one action. Never
+ *      the raw error, never a red failure banner. Recording the tx
+ *      in History / refreshing balances after the send is
+ *      best-effort: the money already moved, so a failure there can
+ *      never masquerade as a failed signing. Closing the modal
+ *      cancels — nothing is sent.
  *
  * The modal never shows the seed phrase or private key, and the password
  * is never stored (except the optional keychain copy, see lib/wallet.ts),
  * logged, or left in a page field — it is cleared from state on close
  * and on success.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { BottomSheet, Btn } from './ui';
 import { AuthModal } from './AuthModal';
-import { classifySignError, shortAddr, validateSignPassword } from '../lib/signing';
+import { classifySignError, isWrongPasswordError, shortAddr, validateSignPassword } from '../lib/signing';
 import { saveBiometricSessionPassword } from '../lib/wallet';
 import { useAppOptional } from '../store/AppContext';
 
@@ -120,10 +125,15 @@ export function SignTransactionModal({
   const [result, setResult] = useState<SignTxResult | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // Auth lives in its own modal (AuthModal). This modal holds no
-  // password field and no signing error — a failed sign reopens the
-  // auth modal with the plain error and a retry.
+  // password field; a non-auth signing failure is shown inline with a
+  // one-tap retry, and only a wrong password reopens the auth modal.
   const [authOpen, setAuthOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  // Inline signing error (non-auth failures only) + the credentials
+  // proved for this attempt, kept in a ref for this modal session
+  // only and never persisted, so a retry needs no second auth.
+  const [signError, setSignError] = useState<string | null>(null);
+  const lastCredentials = useRef<{ password: string; viaBiometrics: boolean } | null>(null);
 
   // Maintenance Mode: the ONE signing gate in the wallet. While the admin
   // has maintenance on, no transaction may be signed — the Sign button
@@ -152,6 +162,8 @@ export function SignTransactionModal({
       setDetailsOpen(false);
       setAuthOpen(false);
       setAuthError(null);
+      setSignError(null);
+      lastCredentials.current = null;
     }
   }, [visible]);
 
@@ -159,6 +171,8 @@ export function SignTransactionModal({
     if (phase === 'signing') return; // never dismiss mid-send
     setAuthOpen(false);
     setAuthError(null);
+    setSignError(null);
+    lastCredentials.current = null;
     onClose();
   }
 
@@ -177,6 +191,10 @@ export function SignTransactionModal({
       setAuthOpen(true);
       return;
     }
+    // Keep the proved credentials for this modal session only so a
+    // non-auth failure can retry without a second authentication.
+    lastCredentials.current = { password: passwordValue, viaBiometrics };
+    setSignError(null);
     setAuthOpen(false);
     setAuthError(null);
     setPhase('signing');
@@ -203,12 +221,19 @@ export function SignTransactionModal({
       setPhase('success');
     } catch (e) {
       setPhase('review');
-      // Reopen the auth modal with one plain, non-red message and a
-      // retry — the confirm modal itself never shows a signing error.
       // classifySignError never returns a raw error string or a
       // contract address.
-      setAuthError(classifySignError(e));
-      setAuthOpen(true);
+      if (isWrongPasswordError(e)) {
+        // Only a wrong password reopens the auth modal — the user
+        // must re-prove the password.
+        setAuthError(classifySignError(e));
+        setAuthOpen(true);
+      } else {
+        // Any other failure (network, gas, revert) is shown inline
+        // with a one-tap retry using the credentials already proved
+        // for this attempt — no second authentication.
+        setSignError(classifySignError(e));
+      }
     }
   }
 
@@ -289,6 +314,24 @@ export function SignTransactionModal({
                 </View>
               ) : null}
 
+              {signError && phase === 'review' ? (
+                <>
+                  <View style={styles.warnBox}>
+                    <AlertTriangle size={16} color="#B45309" />
+                    <Text style={styles.warnText}>{signError}</Text>
+                  </View>
+                  <Btn
+                    label="Retry"
+                    variant="primary"
+                    onPress={() => {
+                      const creds = lastCredentials.current;
+                      if (creds) void signWith(creds.password, creds.viaBiometrics);
+                    }}
+                    style={styles.retryBtn}
+                  />
+                </>
+              ) : null}
+
               {signingBlocked ? (
                 <>
                   <View style={styles.warnBox}>
@@ -367,6 +410,7 @@ const styles = StyleSheet.create({
   rowDanger: { color: COLORS.red },
   rowLabel: { color: COLORS.textMuted, fontSize: 12 },
   rowValue: { color: COLORS.text, fontSize: 12, fontWeight: '700', textAlign: 'right' },
+  retryBtn: { marginTop: 8, width: '100%' },
   successSub: { color: COLORS.textMuted, fontSize: 12, marginTop: 4 },
   successTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800', marginTop: 10 },
   successWrap: { alignItems: 'center', paddingVertical: 16 },

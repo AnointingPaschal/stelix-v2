@@ -177,7 +177,7 @@ export function ScreenHeader({
     <View style={styles.header}>
       {onBack ? (
         <Pressable onPress={onBack} style={styles.headerSide} hitSlop={8}>
-          <ChevronLeft size={22} color={COLORS.text} />
+          <ChevronLeft size={22} strokeWidth={2} color={COLORS.text} />
         </Pressable>
       ) : (
         <View style={styles.headerSide} />
@@ -291,7 +291,7 @@ export function BottomSheet({
             <View style={styles.sheetHead}>
               <Text style={styles.sheetTitle}>{title}</Text>
               <Pressable onPress={onClose} hitSlop={8}>
-                <X size={18} color={COLORS.textMuted} />
+                <X size={18} strokeWidth={2} color={COLORS.textMuted} />
               </Pressable>
             </View>
             <ScrollView
@@ -373,7 +373,7 @@ export function OptionSheet({
               <Text style={styles.optionBadgeText}>{o.badge}</Text>
             </View>
           ) : null}
-          {o.selected ? <Check size={18} color={COLORS.textOnNavy} /> : null}
+          {o.selected ? <Check size={18} strokeWidth={2} color={COLORS.textOnNavy} /> : null}
         </Pressable>
       ))}
       {options.length === 0 ? <EmptyState title="Nothing to choose yet" /> : null}

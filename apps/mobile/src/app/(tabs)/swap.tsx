@@ -42,7 +42,7 @@ import {
   type SwapQuote,
 } from '../../lib/swap';
 import { getSignerForChain } from '../../lib/signer';
-import { getChainDisplayName } from '../../lib/chains';
+import { getChainDisplayName, isArcChainId } from '../../lib/chains';
 import { mergeSwapTokens, swapButtonState, type SwapToken } from '../../lib/swapTokens';
 import { BottomSheet, Btn, Card } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
@@ -191,24 +191,35 @@ export default function Swap() {
     setChartLoading(candles.length === 0);
     setChartUpdating(candles.length > 0);
     void (async () => {
-      const md = await fetchTokenMarketData(chain.id, addr);
-      if (cancelled) return;
-      if (!md?.pairAddress) {
-        setCandles([]);
-        setChartLoading(false);
-        setChartUpdating(false);
-        return;
+      // A failed chart fetch must never take the screen down: every
+      // fetch below already returns [] / null on failure, but the
+      // whole body is guarded so a rejected promise here can never
+      // surface as an unhandled rejection on mount.
+      try {
+        const md = await fetchTokenMarketData(chain.id, addr);
+        if (cancelled) return;
+        if (!md?.pairAddress) {
+          setCandles([]);
+          setChartLoading(false);
+          setChartUpdating(false);
+          return;
+        }
+        const pairs = await fetchDexScreenerPairs(chain.id, addr);
+        if (cancelled) return;
+        const c = await fetchCandlesForTf(chain.id, md.pairAddress, '1d', 60, addr, {
+          candidatePairs: pairs,
+          coingeckoId: token.coingeckoId ?? null,
+        });
+        if (cancelled) return;
+        setCandles(c);
+      } catch {
+        if (!cancelled) setCandles([]);
+      } finally {
+        if (!cancelled) {
+          setChartLoading(false);
+          setChartUpdating(false);
+        }
       }
-      const pairs = await fetchDexScreenerPairs(chain.id, addr);
-      if (cancelled) return;
-      const c = await fetchCandlesForTf(chain.id, md.pairAddress, '1d', 60, addr, {
-        candidatePairs: pairs,
-        coingeckoId: token.coingeckoId ?? null,
-      });
-      if (cancelled) return;
-      setCandles(c);
-      setChartLoading(false);
-      setChartUpdating(false);
     })();
     return () => {
       cancelled = true;
@@ -304,14 +315,21 @@ export default function Swap() {
         return `${fromToken.symbol} → ${toToken.symbol}`;
       }
     }
-    if (chain.id === 'arc') return 'No route — swaps are not available on Arc yet';
+    if (isArcChainId(chain.id)) return 'No route — swaps are not available on Arc yet';
     return `${fromToken.symbol} → ${chain.dex.split(' ')[0]} → ${toToken.symbol}`;
   }, [fromToken, toToken, chain, merged]);
 
+  // Arc is 'arc-mainnet' (5042) on mainnet and 'arc' (5042002) on
+  // testnet — both ids mean Arc, and swaps are not available on
+  // either yet. Comparing against the bare 'arc' id alone missed
+  // Arc Mainnet (the default chain): the note never showed and the
+  // button stayed enabled there, so a tap ran a quote that could
+  // never succeed instead of saying plainly that swaps are not
+  // available on Arc yet.
   const chainSwapNote =
     chain.kind !== 'evm'
-      ? 'Swaps not available on Solana'
-      : chain.id === 'arc'
+      ? `Swaps are not available on ${getChainDisplayName(chain, availableChains)}`
+      : isArcChainId(chain.id)
         ? 'Swaps are not available on Arc yet'
         : null;
 
@@ -349,7 +367,7 @@ export default function Swap() {
     if (!fromToken || !toToken) return;
     if (chainSwapNote) {
       setFormError(
-        chain.id === 'arc'
+        isArcChainId(chain.id)
           ? 'Swaps are not available on Arc yet.'
           : 'Swaps are not available on this network. No swap was made.',
       );

@@ -1,18 +1,21 @@
-/** Bridge USDC — a bottom-tab screen: move native USDC between
- *  supported chains.
+/** Bridge — move tokens between chains.
  *
- *  USDC ONLY. Three steps, each explained before signing:
- *   1. Burn — approve + burn USDC on the source chain (one signing).
- *   2. Wait — the burn is confirmed for the destination (usually
- *      seconds from Arc, up to ~20 minutes from Ethereum or Base).
- *   3. Collect — mint the same USDC on the destination chain (one signing).
- *  Gas is paid on BOTH chains, so both legs are shown before signing.
- *  Standard transfers are free — only gas is charged. Fast is optional
- *  where offered, with the live fee fetched and shown before signing.
- *  Signing uses the self-custody wallet on both legs; there is no
- *  password field on this page — signing happens only in the shared
- *  SignTransactionModal. If the page is left mid-transfer, the burn
- *  transaction stays in History and collection can be resumed from it. */
+ *  Two flows live here, side by side:
+ *  - USDC: the Circle burn-and-mint flow (lib/cctp.ts) — USDC only,
+ *    between the chains Circle supports. Three steps, each explained
+ *    before signing: send, wait, collect. Gas is paid on both chains.
+ *  - Any token: the normal bridge (lib/bridge.ts) — BNB, USDT, WKC,
+ *    USDC and any imported token, between every chain the wallet
+ *    serves, including BNB. One signing: the quote is fetched live,
+ *    the token is approved only when needed, and the transfer is
+ *    tracked until it lands.
+ *  The tab never dead-ends: when a route cannot be served, the
+ *  closest working alternative is offered instead.
+ *  Signing uses the self-custody wallet; there is no password field
+ *  on this page — signing happens only in the shared
+ *  SignTransactionModal. If the page is left mid-transfer, the
+ *  transaction stays in History and the transfer can be checked
+ *  again from it. */
 import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
@@ -26,7 +29,7 @@ import { getSignerForChain } from '../../lib/signer';
 import { recordBroadcastTx } from '../../lib/localHistory';
 import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../../lib/activityAlerts';
 import { getChain, getChainDisplayName } from '../../lib/chains';
-import { getProvider } from '../../lib/balances';
+import { getProvider, loadImportedTokens, type ImportedToken } from '../../lib/balances';
 import {
   applyBridgeFee,
   approveUsdcIfNeeded,
@@ -35,6 +38,7 @@ import {
   estimateMintGas,
   fetchFastFee,
   getUsdcBalance,
+  isCctpSupported,
   mintUsdc,
   pollAttestation,
   resolveBridgeFee,
@@ -48,7 +52,19 @@ import {
   type CctpChain,
   type FastFeeInfo,
 } from '../../lib/cctp';
-import { BottomSheet, Btn, Card, EmptyState } from '../../components/ui';
+import {
+  bridgeTokensForChain,
+  executeBridge,
+  findFallbackQuote,
+  getBridgeQuote,
+  getBridgeTokenBalance,
+  pollBridgeStatus,
+  supportedNormalBridgeChains,
+  type BridgeStatusResult,
+  type BridgeToken,
+  type LifiQuote,
+} from '../../lib/bridge';
+import { BottomSheet, Btn, Card } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
 import { TokenLogo } from '../../components/TokenLogo';
 import {
@@ -100,6 +116,12 @@ export default function Bridge() {
   const [amount, setAmount] = useState('');
   const [speed, setSpeed] = useState<Speed>('standard');
   const [pickerSide, setPickerSide] = useState<'source' | 'dest' | null>(null);
+  // 'usdc' = the USDC-only flow; 'any' = the normal bridge for any
+  // token. A chain without USDC bridging (BNB) opens on 'any' so the
+  // tab never dead-ends there.
+  const [mode, setMode] = useState<'usdc' | 'any'>(() =>
+    isCctpSupported(chain.id) ? 'usdc' : 'any',
+  );
 
   // undefined = still checking, null = unavailable.
   const [balance, setBalance] = useState<bigint | null | undefined>(undefined);
@@ -517,18 +539,25 @@ export default function Bridge() {
       >
         <AppHeader />
         <View style={styles.head}>
-          <Text style={styles.title}>Bridge USDC</Text>
-          <Text style={styles.sub}>Move USDC between chains</Text>
+          <Text style={styles.title}>Bridge</Text>
+          <Text style={styles.sub}>Move tokens between chains</Text>
+        </View>
+        <View style={styles.modeRow}>
+          <Btn
+            label="USDC"
+            variant={mode === 'usdc' ? 'primary' : 'ghost'}
+            onPress={() => setMode('usdc')}
+            style={styles.modeBtn}
+          />
+          <Btn
+            label="Any token"
+            variant={mode === 'any' ? 'primary' : 'ghost'}
+            onPress={() => setMode('any')}
+            style={styles.modeBtn}
+          />
         </View>
 
-        {chains.length < 2 ? (
-          <EmptyState
-            title="Bridging is not available right now"
-            body="USDC bridging needs at least two supported chains. Only Arc, Ethereum, Base, Polygon and Plasma can send or receive USDC — BNB cannot, because it has no USDC to bridge."
-            actionLabel="Back to Home"
-            onAction={() => router.push('/(tabs)')}
-          />
-        ) : (
+        {mode === 'usdc' && chains.length >= 2 ? (
           <>
             <Card style={styles.card}>
               <Text style={styles.cardLabel}>From</Text>
@@ -713,6 +742,8 @@ export default function Bridge() {
               </Card>
             ) : null}
           </>
+        ) : (
+          <NormalBridgeForm />
         )}
 
         <BottomSheet visible={pickerSide !== null} onClose={() => setPickerSide(null)} title={pickerSide === 'source' ? 'Bridge from' : 'Bridge to'}>
@@ -754,6 +785,726 @@ export default function Bridge() {
         />
       </ScrollView>
     </KeyboardAvoidingView>
+  );
+}
+
+type LifiPhase = 'form' | 'sent' | 'done' | 'failed';
+
+function formatDuration(seconds: number | null): string {
+  if (seconds === null) return 'A few minutes';
+  if (seconds < 60) return 'Under a minute';
+  const mins = Math.ceil(seconds / 60);
+  return mins === 1 ? 'About 1 minute' : `About ${mins} minutes`;
+}
+
+/** The normal bridge: any supported token between any two chains the
+ *  wallet serves, including BNB. One signing — a live quote, an
+ *  approval only when needed, then the transfer is tracked until it
+ *  lands. When the chosen pair has no route, the closest working
+ *  alternative is offered as a button instead of a dead end. */
+function NormalBridgeForm() {
+  const { availableChains, chain, address, settings, addTx, refreshBalances } = useApp();
+  const lifiChains = useMemo(() => supportedNormalBridgeChains(availableChains), [availableChains]);
+  const defaultSrc = lifiChains.some((c) => c.id === chain.id)
+    ? chain.id
+    : (lifiChains[0]?.id ?? '');
+  const [srcId, setSrcId] = useState(defaultSrc);
+  const [dstId, setDstId] = useState(lifiChains.find((c) => c.id !== defaultSrc)?.id ?? '');
+  const [fromAddr, setFromAddr] = useState('');
+  const [toAddr, setToAddr] = useState<string | null>(null);
+  const [amount, setAmount] = useState('');
+  const [picker, setPicker] = useState<'srcChain' | 'dstChain' | 'fromToken' | 'toToken' | null>(null);
+  const [imported, setImported] = useState<ImportedToken[]>([]);
+
+  // undefined = still checking, null = unavailable.
+  const [balance, setBalance] = useState<bigint | null | undefined>(undefined);
+  const [quote, setQuote] = useState<LifiQuote | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
+  const [fallback, setFallback] = useState<{ quote: LifiQuote; label: string } | null>(null);
+  const [fallbackBusy, setFallbackBusy] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  const [phase, setPhase] = useState<LifiPhase>('form');
+  const [txHash, setTxHash] = useState<string | null>(null);
+  const [statusInfo, setStatusInfo] = useState<BridgeStatusResult | null>(null);
+  const [pollError, setPollError] = useState('');
+  const [pollNonce, setPollNonce] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [modal, setModal] = useState<SignTxRequest | null>(null);
+
+  const srcChain = lifiChains.find((c) => c.id === srcId);
+  const dstChain = lifiChains.find((c) => c.id === dstId);
+  const srcName = srcChain ? getChainDisplayName(srcChain, availableChains) : '';
+  const dstName = dstChain ? getChainDisplayName(dstChain, availableChains) : '';
+  const fromTokens = useMemo(
+    () => (srcChain ? bridgeTokensForChain(srcChain, imported) : []),
+    [srcChain, imported],
+  );
+  const toTokens = useMemo(
+    () => (dstChain ? bridgeTokensForChain(dstChain, imported) : []),
+    [dstChain, imported],
+  );
+  const fromToken: BridgeToken | undefined =
+    fromTokens.find((t) => t.address === fromAddr) ?? fromTokens[0];
+  const toToken: BridgeToken | undefined =
+    (toAddr !== null ? toTokens.find((t) => t.address === toAddr) : undefined) ??
+    toTokens.find((t) => t.symbol === fromToken?.symbol) ??
+    toTokens.find((t) => t.symbol === 'USDT') ??
+    toTokens[0];
+  const amt = parseFloat(amount) || 0;
+  const amountRaw: bigint | null = useMemo(() => {
+    if (amt <= 0 || !fromToken) return null;
+    try {
+      return ethers.parseUnits(amount, fromToken.decimals);
+    } catch {
+      return null;
+    }
+  }, [amt, amount, fromToken]);
+  const balanceHuman: number | null =
+    balance !== null && balance !== undefined && fromToken
+      ? Number(ethers.formatUnits(balance, fromToken.decimals))
+      : null;
+  const receiveHuman: number | null =
+    quote && toToken ? Number(ethers.formatUnits(quote.toAmountRaw, toToken.decimals)) : null;
+  const minReceiveHuman: number | null =
+    quote && toToken ? Number(ethers.formatUnits(quote.toAmountMinRaw, toToken.decimals)) : null;
+
+  // --- Imported tokens (ride along so any held token can be bridged) ---
+  useEffect(() => {
+    if (!address) return;
+    let cancelled = false;
+    void loadImportedTokens(address)
+      .then((list) => {
+        if (!cancelled) setImported(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [address]);
+
+  // --- Source token balance ----------------------------------------------
+  useEffect(() => {
+    if (!fromToken || !address) return;
+    let cancelled = false;
+    setBalance(undefined);
+    void getBridgeTokenBalance(fromToken.chainId, fromToken, address).then((b) => {
+      if (!cancelled) setBalance(b);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fromToken, address]);
+
+  // --- Live quote (debounced) + closest alternative when no route ------
+  useEffect(() => {
+    if (phase !== 'form' || modal !== null) return;
+    if (!fromToken || !toToken || !srcChain || !dstChain || amountRaw === null) {
+      setQuote(null);
+      setQuoteError('');
+      setFallback(null);
+      return;
+    }
+    if (srcChain.id === dstChain.id) {
+      setQuote(null);
+      setQuoteError('');
+      setFallback(null);
+      return;
+    }
+    let cancelled = false;
+    setQuoteBusy(true);
+    setQuoteError('');
+    setFallback(null);
+    const t = setTimeout(() => {
+      void (async () => {
+        const args = {
+          fromChainId: srcChain.id,
+          toChainId: dstChain.id,
+          fromToken,
+          toToken,
+          fromAmountRaw: amountRaw,
+          fromAddress: address,
+        };
+        try {
+          const q = await getBridgeQuote(args);
+          if (cancelled) return;
+          setQuote(q);
+          setQuoteError('');
+          setQuoteBusy(false);
+        } catch (e) {
+          if (cancelled) return;
+          setQuote(null);
+          setQuoteError(
+            e instanceof Error ? e.message : 'No route is available for this transfer right now.',
+          );
+          setQuoteBusy(false);
+          setFallbackBusy(true);
+          try {
+            const fb = await findFallbackQuote(args);
+            if (!cancelled) setFallback(fb);
+          } catch {
+            // No alternative either — the UI says so honestly below.
+          } finally {
+            if (!cancelled) setFallbackBusy(false);
+          }
+        }
+      })();
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromToken, toToken, srcChain?.id, dstChain?.id, amountRaw, phase, modal]);
+
+  // --- Status polling after sending --------------------------------------
+  useEffect(() => {
+    if (phase !== 'sent' || !txHash || !quote) return;
+    let cancelled = false;
+    const tick = setInterval(() => setElapsed((e) => e + 1), 1000);
+    void pollBridgeStatus({
+      txHash,
+      bridge: quote.tool,
+      fromChainId: quote.fromChainId,
+      toChainId: quote.toChainId,
+    })
+      .then((s) => {
+        if (cancelled) return;
+        setStatusInfo(s);
+        if (s.status === 'DONE' && (s.substatus === 'COMPLETED' || s.substatus === 'PARTIAL')) {
+          const received =
+            s.receivingAmountRaw !== null && toToken
+              ? Number(ethers.formatUnits(s.receivingAmountRaw, toToken.decimals))
+              : null;
+          if (received !== null && dstChain && toToken) {
+            void fireActivityAlert(
+              buildBridgeReceivedAlert({
+                burnHash: txHash,
+                amount: fmtNum(received, 4),
+                symbol: toToken.symbol,
+                destName: dstName,
+              }),
+            );
+            addTx({
+              id: `${txHash}-recv`,
+              hash: s.receivingTxHash ?? txHash,
+              kind: 'other',
+              token: toToken.symbol,
+              amount: received,
+              amountRaw: s.receivingAmountRaw?.toString() ?? '0',
+              usd: 0,
+              note: `Received ${fmtNum(received, 4)} ${toToken.symbol} on ${dstName}`,
+              at: Date.now(),
+              status: 'confirmed',
+              isSpam: false,
+              chainId: dstChain.id,
+              blockNumber: null,
+            });
+          }
+          void refreshBalances();
+          setPhase('done');
+        } else {
+          // DONE + REFUNDED, or FAILED: the transfer did not land.
+          setPhase('failed');
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setPollError(
+          e instanceof Error
+            ? e.message
+            : 'Could not check whether your transfer arrived. Try again.',
+        );
+      })
+      .finally(() => clearInterval(tick));
+    return () => {
+      cancelled = true;
+      clearInterval(tick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, txHash, pollNonce]);
+
+  function resetQuote() {
+    setQuote(null);
+    setQuoteError('');
+    setFallback(null);
+    setFormError('');
+  }
+
+  function flipLifi() {
+    if (!srcChain || !dstChain) return;
+    setSrcId(dstChain.id);
+    setDstId(srcChain.id);
+    setFromAddr('');
+    setToAddr(null);
+    resetQuote();
+  }
+
+  function pickLifiChain(id: string) {
+    if (picker === 'srcChain') {
+      if (id === dstId) setDstId(srcId);
+      setSrcId(id);
+    } else if (picker === 'dstChain') {
+      if (id === srcId) setSrcId(dstId);
+      setDstId(id);
+    }
+    setPicker(null);
+    setFromAddr('');
+    setToAddr(null);
+    resetQuote();
+  }
+
+  function pickLifiToken(addr: string) {
+    if (picker === 'fromToken') setFromAddr(addr);
+    else if (picker === 'toToken') setToAddr(addr);
+    setPicker(null);
+    resetQuote();
+  }
+
+  function applyFallback() {
+    if (!fallback) return;
+    const fb = fallback.quote;
+    setSrcId(fb.fromToken.chainId);
+    setDstId(fb.toToken.chainId);
+    setFromAddr(fb.fromToken.address);
+    setToAddr(fb.toToken.address);
+    setQuote(fb);
+    setFallback(null);
+    setQuoteError('');
+    setFormError('');
+  }
+
+  async function reviewBridge() {
+    setFormError('');
+    if (!srcChain || !dstChain || !fromToken || !toToken) {
+      setFormError('Pick a source, a destination and a token.');
+      return;
+    }
+    if (srcChain.id === dstChain.id) {
+      setFormError('Source and destination must be different chains.');
+      return;
+    }
+    if (amountRaw === null || amt <= 0) {
+      setFormError(`Enter an amount of ${fromToken.symbol} to bridge.`);
+      return;
+    }
+    if (balance !== null && balance !== undefined && amountRaw > balance) {
+      setFormError(
+        `Insufficient ${fromToken.symbol} on ${srcName} — you have ${fmtNum(balanceHuman ?? 0, 4)} ${fromToken.symbol}.`,
+      );
+      return;
+    }
+    // A quote older than 45s is re-fetched before signing, so the
+    // review always shows a live minimum-receive.
+    let q = quote;
+    if (!q || Date.now() - q.quotedAt > 45_000) {
+      try {
+        q = await getBridgeQuote({
+          fromChainId: srcChain.id,
+          toChainId: dstChain.id,
+          fromToken,
+          toToken,
+          fromAmountRaw: amountRaw,
+          fromAddress: address,
+        });
+        setQuote(q);
+      } catch {
+        setFormError('The quote expired — try again.');
+        return;
+      }
+    }
+    setModal({
+      title: 'Confirm Bridge',
+      actionLabel: `Sign & Send ${fromToken.symbol}`,
+      fromAddress: address,
+      network: srcName,
+      rows: [
+        { label: 'You send', value: `${fmtNum(amt, 4)} ${fromToken.symbol} · ${srcName}` },
+        {
+          label: 'You receive',
+          value: `≈ ${fmtNum(Number(ethers.formatUnits(q.toAmountRaw, toToken.decimals)), 4)} ${toToken.symbol} · ${dstName}`,
+        },
+        {
+          label: 'Network fee (est.)',
+          value:
+            q.gasCost?.amountUsd != null
+              ? `≈ $${q.gasCost.amountUsd.toFixed(2)}`
+              : 'Estimated at signing',
+        },
+      ],
+      details: [
+        {
+          label: 'Minimum received',
+          value: `${fmtNum(Number(ethers.formatUnits(q.toAmountMinRaw, toToken.decimals)), 4)} ${toToken.symbol}`,
+        },
+        { label: 'Estimated time', value: formatDuration(q.executionDurationSeconds) },
+        ...(q.toolName ? [{ label: 'Route', value: q.toolName }] : []),
+        { label: 'Recipient', value: 'Your own address' },
+      ],
+      warning:
+        'This sends your tokens to another chain. Check the amounts above — once sent, the transfer cannot be undone.',
+      explorerBase: srcChain.explorerUrl,
+    });
+  }
+
+  async function signBridge(password: string): Promise<SignTxResult> {
+    if (!quote || !fromToken) throw new Error('No bridge to sign.');
+    const signer = await getSignerForChain(password, quote.fromToken.chainId);
+    const res = await executeBridge(signer, quote, {
+      fromSymbol: fromToken.symbol,
+      amountInHuman: amount,
+    });
+    return { hash: res.hash, blockNumber: res.blockNumber };
+  }
+
+  async function onBridgeSigned(res: SignTxResult) {
+    if (!quote || !fromToken || !toToken || !srcChain || !dstChain) return;
+    setTxHash(res.hash);
+    setStatusInfo(null);
+    setPollError('');
+    setElapsed(0);
+    setPollNonce((n) => n + 1);
+    void fireActivityAlert(
+      buildBridgeSentAlert({
+        hash: res.hash,
+        amount: fmtNum(amt, 4),
+        symbol: fromToken.symbol,
+        destName: dstName,
+      }),
+    );
+    addTx({
+      id: res.hash,
+      hash: res.hash,
+      kind: 'other',
+      token: fromToken.symbol,
+      amount: amt,
+      amountRaw: amountRaw?.toString() ?? '0',
+      usd: 0,
+      note: `Bridged ${fmtNum(amt, 4)} ${fromToken.symbol} ${srcName} → ${dstName}`,
+      at: Date.now(),
+      status: 'confirmed',
+      isSpam: false,
+      chainId: srcChain.id,
+      blockNumber: res.blockNumber ?? null,
+    });
+    await refreshBalances();
+    setPhase('sent');
+  }
+
+  const waitMins = Math.floor(elapsed / 60);
+  const waitSecs = elapsed % 60;
+  const pickerTitle =
+    picker === 'srcChain'
+      ? 'Bridge from'
+      : picker === 'dstChain'
+        ? 'Bridge to'
+        : picker === 'fromToken'
+          ? 'Send'
+          : 'Receive';
+
+  return (
+    <>
+      <Card style={styles.card}>
+        <Text style={styles.cardLabel}>From</Text>
+        <Pressable style={styles.chainBtn} onPress={() => setPicker('srcChain')}>
+          {srcChain ? (
+            <TokenLogo
+              chainId={srcChain.id}
+              address=""
+              symbol={srcChain.nativeSymbol}
+              size={44}
+              fallbackTone="light"
+            />
+          ) : null}
+          <View style={styles.chainNameWrap}>
+            <Text style={styles.chainName}>{srcName || '—'}</Text>
+            <Text style={styles.chainSub}>{fromToken?.symbol ?? ''}</Text>
+          </View>
+          <ChevronDown size={16} color={COLORS.textMuted} />
+        </Pressable>
+        <Pressable style={styles.chainBtn} onPress={() => setPicker('fromToken')}>
+          {fromToken && srcChain ? (
+            <TokenLogo
+              chainId={srcChain.id}
+              address={fromToken.address}
+              symbol={fromToken.symbol}
+              size={36}
+              fallbackTone="light"
+            />
+          ) : null}
+          <View style={styles.chainNameWrap}>
+            <Text style={styles.chainName}>{fromToken?.symbol ?? '—'}</Text>
+            <Text style={styles.chainSub}>{fromToken?.name ?? ''}</Text>
+          </View>
+          <ChevronDown size={16} color={COLORS.textMuted} />
+        </Pressable>
+        <Text style={styles.bal}>
+          {balance === undefined
+            ? 'Checking balance…'
+            : balanceHuman !== null && fromToken
+              ? `Balance: ${fmtNum(balanceHuman, 4)} ${fromToken.symbol}`
+              : 'Balance unavailable'}
+        </Text>
+        <View style={styles.amountRow}>
+          <TextInput
+            style={styles.amountInput}
+            keyboardType="decimal-pad"
+            placeholder="0.00"
+            placeholderTextColor="#CBD5E1"
+            value={amount}
+            onChangeText={(v) => {
+              setAmount(v);
+              setFormError('');
+            }}
+            editable={phase === 'form'}
+          />
+          <Pressable
+            style={styles.maxBtn}
+            onPress={() => balanceHuman !== null && setAmount(String(balanceHuman))}
+          >
+            <Text style={styles.maxText}>MAX</Text>
+          </Pressable>
+        </View>
+      </Card>
+
+      <View style={styles.flipWrap}>
+        <Pressable onPress={flipLifi} style={styles.flipBtn}>
+          <ArrowDownUp size={18} color={COLORS.navy} />
+        </Pressable>
+      </View>
+
+      <Card style={styles.card}>
+        <Text style={styles.cardLabel}>To</Text>
+        <Pressable style={styles.chainBtn} onPress={() => setPicker('dstChain')}>
+          {dstChain ? (
+            <TokenLogo
+              chainId={dstChain.id}
+              address=""
+              symbol={dstChain.nativeSymbol}
+              size={44}
+              fallbackTone="light"
+            />
+          ) : null}
+          <View style={styles.chainNameWrap}>
+            <Text style={styles.chainName}>{dstName || '—'}</Text>
+            <Text style={styles.chainSub}>{toToken?.symbol ?? ''}</Text>
+          </View>
+          <ChevronDown size={16} color={COLORS.textMuted} />
+        </Pressable>
+        <Pressable style={styles.chainBtn} onPress={() => setPicker('toToken')}>
+          {toToken && dstChain ? (
+            <TokenLogo
+              chainId={dstChain.id}
+              address={toToken.address}
+              symbol={toToken.symbol}
+              size={36}
+              fallbackTone="light"
+            />
+          ) : null}
+          <View style={styles.chainNameWrap}>
+            <Text style={styles.chainName}>{toToken?.symbol ?? '—'}</Text>
+            <Text style={styles.chainSub}>{toToken?.name ?? ''}</Text>
+          </View>
+          <ChevronDown size={16} color={COLORS.textMuted} />
+        </Pressable>
+        <Text style={styles.bal}>
+          {quoteBusy
+            ? 'Checking the best route…'
+            : receiveHuman !== null && amt > 0 && toToken
+              ? `You receive ≈ ${fmtNum(receiveHuman, 4)} ${toToken.symbol}`
+              : amt > 0
+                ? 'Enter an amount to see what you receive'
+                : 'Enter an amount to see what you receive'}
+        </Text>
+      </Card>
+
+      {quote && toToken ? (
+        <Card style={styles.card}>
+          <QuoteRow label="You send" value={`${fmtNum(amt, 4)} ${fromToken?.symbol ?? ''} · ${srcName}`} />
+          <QuoteRow
+            label="You receive"
+            value={`≈ ${fmtNum(receiveHuman ?? 0, 4)} ${toToken.symbol} · ${dstName}`}
+          />
+          <QuoteRow
+            label="Minimum received"
+            value={`${fmtNum(minReceiveHuman ?? 0, 4)} ${toToken.symbol}`}
+          />
+          <QuoteRow
+            label="Network fee (est.)"
+            value={
+              quote.gasCost?.amountUsd != null
+                ? `≈ $${quote.gasCost.amountUsd.toFixed(2)}`
+                : 'Estimated at signing'
+            }
+          />
+          {quote.feeUsd > 0 ? (
+            <QuoteRow label="Bridge fee" value={`≈ $${quote.feeUsd.toFixed(2)}`} />
+          ) : (
+            <QuoteRow label="Bridge fee" value="None" />
+          )}
+          <QuoteRow label="Estimated time" value={formatDuration(quote.executionDurationSeconds)} />
+        </Card>
+      ) : null}
+
+      {quoteError && !quoteBusy && phase === 'form' ? (
+        <Card style={styles.card}>
+          <Text style={styles.waitTitle}>No route for this transfer</Text>
+          <Text style={styles.hint}>{quoteError}</Text>
+          {fallbackBusy ? (
+            <Text style={styles.hint}>Checking the closest alternative…</Text>
+          ) : fallback ? (
+            <>
+              <Text style={styles.hint}>This route works instead:</Text>
+              <View style={styles.spacer} />
+              <Btn label={fallback.label} onPress={() => void applyFallback()} />
+            </>
+          ) : (
+            <Text style={styles.hint}>
+              Try a different token or destination — USDT moves between every chain.
+            </Text>
+          )}
+        </Card>
+      ) : null}
+
+      {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+
+      {phase === 'form' ? (
+        <>
+          <View style={styles.spacer} />
+          <Btn
+            label={
+              quoteBusy
+                ? 'Checking…'
+                : amountRaw === null
+                  ? 'Enter an amount'
+                  : `Bridge ${fmtNum(amt, 4)} ${fromToken?.symbol ?? ''}`
+            }
+            variant={amountRaw === null || quoteBusy ? 'secondary' : 'primary'}
+            onPress={() => void reviewBridge()}
+            disabled={amountRaw === null || quoteBusy}
+          />
+        </>
+      ) : null}
+
+      {phase === 'sent' ? (
+        <Card style={styles.card}>
+          <Text style={styles.waitTitle}>Transfer on its way…</Text>
+          <Text style={styles.hint}>
+            Sent {fmtNum(amt, 4)} {fromToken?.symbol ?? ''} from {srcName}. This page keeps
+            checking until it lands on {dstName}.
+          </Text>
+          <Text style={styles.waitTime}>
+            {waitMins > 0 ? `${waitMins}m ` : ''}{waitSecs}s
+          </Text>
+          {pollError ? <Text style={styles.formError}>{pollError}</Text> : null}
+          <Btn label="Stop checking" variant="ghost" onPress={() => setPhase('form')} style={{ marginTop: 12 }} />
+        </Card>
+      ) : null}
+
+      {phase === 'done' ? (
+        <Card style={styles.card}>
+          <Text style={styles.waitTitle}>Received on {dstName}</Text>
+          <Text style={styles.hint}>
+            {statusInfo?.receivingAmountRaw !== null && statusInfo?.receivingAmountRaw !== undefined && toToken
+              ? `${fmtNum(Number(ethers.formatUnits(statusInfo.receivingAmountRaw, toToken.decimals)), 4)} ${toToken.symbol} arrived on ${dstName}.`
+              : `Your transfer arrived on ${dstName}.`}{' '}
+            The transfer is recorded in History.
+          </Text>
+          <View style={styles.spacer} />
+          <Btn label="Done" onPress={() => router.push('/(tabs)')} />
+        </Card>
+      ) : null}
+
+      {phase === 'failed' ? (
+        <Card style={styles.card}>
+          <Text style={styles.waitTitle}>The transfer did not complete</Text>
+          <Text style={styles.hint}>
+            {statusInfo?.substatus === 'REFUNDED'
+              ? `Your tokens were returned to you on ${srcName}. Nothing was lost.`
+              : 'The transfer did not land. Check the transaction in History.'}
+          </Text>
+          <View style={styles.spacer} />
+          <Btn
+            label="Check again"
+            onPress={() => {
+              setPollError('');
+              setElapsed(0);
+              setPollNonce((n) => n + 1);
+              setPhase('sent');
+            }}
+            style={{ marginTop: 8 }}
+          />
+          <Btn label="Back" variant="ghost" onPress={() => setPhase('form')} style={{ marginTop: 8 }} />
+        </Card>
+      ) : null}
+
+      <BottomSheet visible={picker !== null} onClose={() => setPicker(null)} title={pickerTitle}>
+        {picker === 'srcChain' || picker === 'dstChain'
+          ? lifiChains.map((c) => {
+              const disabled = picker === 'srcChain' ? c.id === dstId : c.id === srcId;
+              return (
+                <Pressable
+                  key={c.id}
+                  style={[styles.pickRow, disabled && styles.pickRowDisabled]}
+                  onPress={() => {
+                    if (!disabled) pickLifiChain(c.id);
+                  }}
+                >
+                  <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={36} fallbackTone="light" />
+                  <View style={styles.pickMid}>
+                    <Text style={styles.pickName}>{getChainDisplayName(c, availableChains)}</Text>
+                    <Text style={styles.pickSub}>Any token</Text>
+                  </View>
+                </Pressable>
+              );
+            })
+          : null}
+        {picker === 'fromToken'
+          ? fromTokens.map((t) => (
+              <Pressable
+                key={t.address || 'native'}
+                style={styles.pickRow}
+                onPress={() => pickLifiToken(t.address)}
+              >
+                {srcChain ? (
+                  <TokenLogo chainId={srcChain.id} address={t.address} symbol={t.symbol} size={36} fallbackTone="light" />
+                ) : null}
+                <View style={styles.pickMid}>
+                  <Text style={styles.pickName}>{t.symbol}</Text>
+                  <Text style={styles.pickSub}>{t.name}</Text>
+                </View>
+              </Pressable>
+            ))
+          : null}
+        {picker === 'toToken'
+          ? toTokens.map((t) => (
+              <Pressable
+                key={t.address || 'native'}
+                style={styles.pickRow}
+                onPress={() => pickLifiToken(t.address)}
+              >
+                {dstChain ? (
+                  <TokenLogo chainId={dstChain.id} address={t.address} symbol={t.symbol} size={36} fallbackTone="light" />
+                ) : null}
+                <View style={styles.pickMid}>
+                  <Text style={styles.pickName}>{t.symbol}</Text>
+                  <Text style={styles.pickSub}>{t.name}</Text>
+                </View>
+              </Pressable>
+            ))
+          : null}
+      </BottomSheet>
+
+      <SignTransactionModal
+        visible={modal !== null}
+        request={modal}
+        biometricsEnabled={settings.biometrics}
+        onClose={() => setModal(null)}
+        onSign={signBridge}
+        onSigned={(res) => void onBridgeSigned(res)}
+      />
+    </>
   );
 }
 
@@ -806,6 +1557,8 @@ const styles = StyleSheet.create({
   inner: { padding: 12 },
   maxBtn: { backgroundColor: COLORS.navy, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
   maxText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  modeBtn: { flex: 1, minHeight: 36 },
+  modeRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   pickMid: { flex: 1, minWidth: 0 },
   pickName: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
   pickRow: { alignItems: 'center', borderBottomColor: COLORS.border, borderBottomWidth: 1, flexDirection: 'row', gap: 10, paddingVertical: 10 },

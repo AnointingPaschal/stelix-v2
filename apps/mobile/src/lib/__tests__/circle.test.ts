@@ -1,15 +1,20 @@
 /**
  * Unit tests for the Circle UCW client (src/lib/circle.ts).
  * Pure config gating, support decisions, challenge payload shapes and
- * the admin-Worker API client. The native SDK is NEVER loaded here —
- * loadCircleSdk is a stub that always returns null (Expo Go fix
- * 2026-11-27), and probeCircleSupport only with injected detectors,
- * so Expo Go gating is tested without touching a native module.
- * Run: npm test
+ * the admin-Worker API client. The native SDK cannot load under Jest
+ * (its top-level requireNativeModule needs a native build), so the
+ * SDK module is mocked below and loadCircleSdk is exercised through
+ * injected loaders plus the mock; probeCircleSupport only with
+ * injected detectors, so Expo Go gating is tested without touching a
+ * native module.
+ * Run: npx jest src/lib/__tests__/circle.test.ts --runInBand
  */
 import {
   CIRCLE_ARC_MAINNET,
   CIRCLE_BACKEND_NOT_READY_MESSAGE,
+  CIRCLE_GATEWAY_MINTER_ARC_MAINNET,
+  CIRCLE_GATEWAY_WALLET_ARC_MAINNET,
+  CIRCLE_USDC_ARC_MAINNET,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
   buildSetPinChallengeRequest,
@@ -19,6 +24,7 @@ import {
   clearCircleSdkCache,
   decideCircleSupport,
   getCircleAppId,
+  getCircleConfig,
   isCircleConfigured,
   listCircleWallets,
   loadCircleSdk,
@@ -27,6 +33,14 @@ import {
   parseCircleWallets,
   probeCircleSupport,
 } from '../circle';
+
+jest.mock('@circle-fin/w3s-pw-react-native-sdk', () => ({
+  WalletSdk: {
+    init: jest.fn(async () => undefined),
+    execute: jest.fn(),
+    setBiometricsPin: jest.fn(),
+  },
+}));
 
 const realFetch = global.fetch;
 
@@ -65,8 +79,10 @@ describe('decideCircleSupport', () => {
   it('Expo Go is ruled out before the SDK is ever attempted', () => {
     const d = decideCircleSupport({ isWeb: false, isExpoGo: true, configured: true, sdkAvailable: true });
     expect(d.status).toBe('expo-go');
-    expect(d.message).toMatch(/installed Stelix app/i);
-    expect(d.message).toMatch(/not available in Expo Go/i);
+    // Silent rule (2026-11-29): user-facing text never names Expo Go
+    // or explains how anything works — just "not available right now".
+    expect(d.message).toMatch(/not available right now/i);
+    expect(d.message).not.toMatch(/expo go/i);
   });
 
   it('unconfigured beats sdk-missing: no App ID means "set up Circle"', () => {
@@ -150,23 +166,36 @@ describe('probeCircleSupport (injected detectors — Expo Go gating never crashe
   });
 });
 
-describe('loadCircleSdk (stubbed for Expo Go, 2026-11-27)', () => {
-  it('always returns null and never calls the loader', async () => {
-    // The real dynamic import crashed Expo Go on launch: Metro
-    // preloads the SDK and its top-level requireNativeModule throws
-    // before any try/catch. The loader is accepted for signature
-    // compatibility and ignored — even a fake SDK is never returned.
-    const loader = jest.fn(async () => ({
-      WalletSdk: { init: jest.fn(), execute: jest.fn() },
-    }));
-    const sdk = await loadCircleSdk(loader);
-    expect(sdk).toBeNull();
-    expect(loader).not.toHaveBeenCalled();
+describe('loadCircleSdk (real dynamic import, restored 2026-11-29)', () => {
+  it('returns the mocked WalletSdk when called with no loader', async () => {
+    // The module is jest.mocked above (the real native module cannot
+    // load under Jest); the loader must surface its WalletSdk export.
+    const sdk = await loadCircleSdk();
+    expect(sdk).not.toBeNull();
+    expect(typeof sdk?.init).toBe('function');
+    expect(typeof sdk?.execute).toBe('function');
   });
 
-  it('returns null when called with no loader', async () => {
-    const sdk = await loadCircleSdk();
-    expect(sdk).toBeNull();
+  it('returns the injected loader SDK and caches it (loader called once)', async () => {
+    const fake = { init: jest.fn(), execute: jest.fn(), setBiometricsPin: jest.fn() };
+    const loader = jest.fn(async () => ({ WalletSdk: fake }));
+    const first = await loadCircleSdk(loader);
+    const second = await loadCircleSdk(loader);
+    expect(first).toBe(fake);
+    expect(second).toBe(first);
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null when the loader throws — never throws itself', async () => {
+    const loader = jest.fn(async () => {
+      throw new Error('Cannot find native module');
+    });
+    await expect(loadCircleSdk(loader)).resolves.toBeNull();
+  });
+
+  it('returns null when the loaded module has no usable SDK', async () => {
+    const loader = jest.fn(async () => ({}));
+    await expect(loadCircleSdk(loader)).resolves.toBeNull();
   });
 });
 
@@ -317,5 +346,33 @@ describe('circleApi (admin Worker client)', () => {
   it('listCircleWallets returns [] when the backend has no wallets (never a fake)', async () => {
     global.fetch = jest.fn(async () => new Response(JSON.stringify([]), { status: 200 }));
     await expect(listCircleWallets('user-1')).resolves.toEqual([]);
+  });
+
+  it('getCircleConfig returns the backend setup flag on 200, null on 404', async () => {
+    global.fetch = jest.fn(
+      async () => new Response(JSON.stringify({ configured: false, appIdConfigured: true, blockchains: ['ARC'] }), { status: 200 }),
+    );
+    await expect(getCircleConfig()).resolves.toEqual({
+      configured: false,
+      appIdConfigured: true,
+      blockchains: ['ARC'],
+    });
+    global.fetch = jest.fn(async () => new Response('Not Found', { status: 404 }));
+    await expect(getCircleConfig()).resolves.toBeNull();
+  });
+});
+
+describe('Circle Gateway addresses (verified, not wired — 2026-11-29)', () => {
+  it('Arc Mainnet Gateway + USDC addresses are well-formed 0x addresses', () => {
+    for (const addr of [
+      CIRCLE_GATEWAY_WALLET_ARC_MAINNET,
+      CIRCLE_GATEWAY_MINTER_ARC_MAINNET,
+      CIRCLE_USDC_ARC_MAINNET,
+    ]) {
+      expect(addr).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    }
+    expect(CIRCLE_USDC_ARC_MAINNET).toBe('0x3600000000000000000000000000000000000000');
+    expect(CIRCLE_GATEWAY_WALLET_ARC_MAINNET).toBe('0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE');
+    expect(CIRCLE_GATEWAY_MINTER_ARC_MAINNET).toBe('0x2222222d7164433c4C09B0b0D809a9b52C04C205');
   });
 });

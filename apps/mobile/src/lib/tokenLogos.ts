@@ -248,6 +248,7 @@ export function getCachedLogo(chainId: string, address: string): TokenLogoResult
 
 interface DexScreenerPair {
   chainId?: string;
+  baseToken?: { address?: string };
   liquidity?: { usd?: number };
   info?: { imageUrl?: string };
 }
@@ -264,8 +265,15 @@ async function logoFromDexScreener(
   const pairs = Array.isArray(json?.pairs) ? json.pairs : [];
   if (pairs.length === 0) return null;
   const chain = getChain(normalizeChainId(chainId));
-  const onChain = pairs.filter((p) => p.chainId === chain.dexScreenerChainId);
-  const pool = [...onChain, ...pairs].sort(
+  // imageUrl belongs to the pair's BASE token: pairs where the
+  // requested token is the quote carry the other token's logo. Only
+  // base-matching pairs are trusted (same flaw prices.ts had — the
+  // top pair for a stablecoin is usually another token quoted in it).
+  const wanted = address.toLowerCase();
+  const basePairs = pairs.filter((p) => (p.baseToken?.address ?? '').toLowerCase() === wanted);
+  if (basePairs.length === 0) return null;
+  const onChain = basePairs.filter((p) => p.chainId === chain.dexScreenerChainId);
+  const pool = [...onChain, ...basePairs].sort(
     (a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0),
   )[0];
   return pool?.info?.imageUrl ?? null;

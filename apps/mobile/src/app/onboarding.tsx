@@ -1,15 +1,16 @@
 /** Screen 2 — Welcome (v1 compact): small logo, "Welcome to Stelix" 18px,
  *  short intro, three compact points, wallet choice:
- *  - Arc — Circle wallet (no seed phrase): EAS build only, not Expo Go.
+ *  - Arc — Circle wallet (no seed phrase).
  *  - Self-custody wallet (seed phrase): create new / import existing.
  *  No oversized headings. */
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, Lock, ShieldCheck, Target, TrendingUp } from 'lucide-react-native';
+import { KeyRound, Lock, Target, TrendingUp } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { useCircleWallet } from '../store/CircleWalletContext';
 import { Btn, Card, Chip, RiskNote, centeredContent } from '../components/ui';
+import { TokenLogo } from '../components/TokenLogo';
 
 const POINTS = [
   { icon: <Lock size={18} color={COLORS.mintDark} />, title: 'Lock it', body: 'Move funds into the Vault so they cannot be spent on impulse.' },
@@ -21,10 +22,10 @@ export default function Onboarding() {
   const insets = useSafeAreaInsets();
   const circle = useCircleWallet();
   const circleNote = circle.ready
-    ? 'Ready on this build.'
+    ? 'Ready.'
     : circle.status === 'checking'
       ? 'Checking…'
-      : 'Needs the installed Stelix app — not available in Expo Go.';
+      : 'Not available right now.';
   return (
     <View style={[styles.root, centeredContent, { paddingTop: 16 + insets.top, paddingBottom: 16 + insets.bottom }]}>
       <View style={styles.brandRow}>
@@ -51,9 +52,7 @@ export default function Onboarding() {
       <Text style={styles.choiceLabel}>CHOOSE YOUR WALLET</Text>
       <Card style={styles.choice}>
         <Pressable style={styles.choiceRow} onPress={() => router.push('/circle')}>
-          <View style={styles.pointIcon}>
-            <ShieldCheck size={18} color={COLORS.mintDark} />
-          </View>
+          <TokenLogo chainId="arc-mainnet" address="" symbol="USDC" size={32} fallbackTone="light" />
           <View style={styles.pointMid}>
             <Text style={styles.pointTitle}>Arc — Circle wallet (no seed phrase)</Text>
             <Text style={styles.pointBody}>
@@ -61,7 +60,7 @@ export default function Onboarding() {
             </Text>
             <Text style={styles.choiceNote}>{circleNote}</Text>
           </View>
-          <Chip label={circle.ready ? 'Ready' : 'App only'} tone={circle.ready ? 'mint' : 'amber'} />
+          <Chip label={circle.ready ? 'Ready' : 'Not available'} tone={circle.ready ? 'mint' : 'amber'} />
         </Pressable>
       </Card>
       <View style={styles.gap} />

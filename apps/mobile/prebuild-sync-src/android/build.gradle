@@ -1,0 +1,38 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+// NOTE: this file is copied over the generated android/build.gradle by the
+// Circle withCopyFiles config plugin during `expo prebuild` (see app.json).
+// It is the generated Expo SDK 58 file plus the Circle w3s-android-sdk
+// Maven repository (GitHub Packages, needs auth via EAS secrets
+// PWSDK_MAVEN_USERNAME / PWSDK_MAVEN_PASSWORD).
+
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    def kotlinVersion = findProperty('android.kotlinVersion')
+    classpath(kotlinVersion ? "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion" : 'org.jetbrains.kotlin:kotlin-gradle-plugin')
+  }
+}
+
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url 'https://www.jitpack.io' }
+    // Circle Programmable Wallets Android SDK (GitHub Packages, auth required)
+    maven {
+      url 'https://maven.pkg.github.com/circlefin/w3s-android-sdk'
+      credentials {
+        username System.getenv('PWSDK_MAVEN_USERNAME')
+        password System.getenv('PWSDK_MAVEN_PASSWORD')
+      }
+    }
+  }
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"

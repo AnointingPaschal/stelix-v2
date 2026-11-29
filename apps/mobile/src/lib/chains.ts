@@ -421,6 +421,17 @@ export function getChainByEvmId(chainId: number): ChainConfig | null {
   return CHAINS.find((c) => c.chainId === chainId) ?? null;
 }
 
+/** True for either Arc chain id: 'arc-mainnet' (5042, the default)
+ *  and 'arc' (the Arc Testnet entry the admin serves, 5042002).
+ *  The two entries are separate picker rows with separate RPCs, but
+ *  every Arc-only rule (no swaps yet, USDC gas asset) applies to
+ *  both — comparing against the bare 'arc' id alone silently missed
+ *  Arc Mainnet, so the Swap screen's "not available" note and its
+ *  disabled button never appeared on the default chain. */
+export function isArcChainId(chainId: string): boolean {
+  return chainId === 'arc' || chainId === 'arc-mainnet';
+}
+
 /** Strip a trailing network-type suffix from a chain display name:
  *  "Arc Mainnet" -> "Arc", "BNB Testnet" -> "BNB",
  *  "Arc (testnet)" -> "Arc". Names without such a suffix
