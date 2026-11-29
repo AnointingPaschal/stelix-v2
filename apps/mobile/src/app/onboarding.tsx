@@ -11,6 +11,7 @@ import { COLORS } from '../theme';
 import { useCircleWallet } from '../store/CircleWalletContext';
 import { Btn, Card, Chip, RiskNote, centeredContent } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
+import { CIRCLE_AUTH_METHOD_LABELS } from '../lib/circle';
 
 const POINTS = [
   { icon: <Lock size={18} color={COLORS.mintDark} />, title: 'Lock it', body: 'Move funds into the Vault so they cannot be spent on impulse.' },
@@ -26,6 +27,11 @@ export default function Onboarding() {
     : circle.status === 'checking'
       ? 'Checking…'
       : 'Not available right now.';
+  // Other sign-in methods the admin switched on (PIN is the default
+  // and is described in the card copy already).
+  const otherSignIns = circle.visibleAuthMethods
+    .filter((m) => m !== 'pin')
+    .map((m) => CIRCLE_AUTH_METHOD_LABELS[m]);
   return (
     <View style={[styles.root, centeredContent, { paddingTop: 16 + insets.top, paddingBottom: 16 + insets.bottom }]}>
       <View style={styles.brandRow}>
@@ -58,6 +64,9 @@ export default function Onboarding() {
             <Text style={styles.pointBody}>
               Wallet on Arc with no seed phrase. Approve transactions with a Circle PIN — nothing to back up or lose.
             </Text>
+            {otherSignIns.length > 0 ? (
+              <Text style={styles.choiceNote}>Also sign in with {otherSignIns.join(', ')}.</Text>
+            ) : null}
             <Text style={styles.choiceNote}>{circleNote}</Text>
           </View>
           <Chip label={circle.ready ? 'Ready' : 'Not available'} tone={circle.ready ? 'mint' : 'amber'} />

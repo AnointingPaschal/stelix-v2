@@ -16,21 +16,35 @@
  *     EXPO_PUBLIC_EXPLORER_API_KEY or a key saved on-device in
  *     Settings). Optional enhancement: fuller coverage, including
  *     native transfers. Never required, never requested.
- *  3. Public-RPC eth_getLogs scan (keyless) — ERC-20/BEP-20 Transfer
- *     events for the chain's known stablecoins (chain.stablecoins +
- *     exitStablecoinAddress), one call per block page with the token
- *     contracts as the address filter, walked backwards, decoded
- *     with symbol()/decimals() read on-chain. Honest limits: only
- *     token transfers for known contracts (native sends are invisible
- *     to logs), and only as far back as the page cap reaches; public
- *     nodes rate-limit this hard (bsc-dataseed refused even 10-block
- *     scans from the dev VM on 2026-11-28, so the page size halves
- *     on limit errors and the scan degrades to an error, never to
- *     invented data). Etherscan-family APIs WITHOUT a key were
- *     verified dead the same day (Missing/Invalid API Key on ETH /
- *     Polygon; "Free API access is not supported for this chain" on
- *     BNB / Base), and no public Blockscout exists for BNB or
- *     Polygon — so the log scan is the only keyless BNB/Polygon path.
+ *  3. Public-RPC eth_getLogs scan (keyless) — wallet-centric
+ *     Transfer events: two topic-filtered queries per page (transfers
+ *     FROM the wallet, transfers TO it), with NO contract-address
+ *     filter, so a transfer of ANY token is found — a token the wallet
+ *     no longer holds, a burned token, a token never imported, a token
+ *     the admin registry deleted. Verified live 2026-11-29 on Arc
+ *     Mainnet: this found the wallet's real Nov 28 burn (1,000,000 old
+ *     STX to the dead address), the 1B live-STX mint and the 1M old-STX
+ *     mint — none of which the old scan could see, because it only
+ *     scanned the wallet's CURRENT token list (which drops a burned
+ *     token) and only walked 120,000 blocks back (~17h on Arc), while
+ *     the burn sits 155,697 blocks back. Pages are 5,000 blocks (the
+ *     Arc RPC refuses 10,000-block ranges with -32012), fetched 5
+ *     pages at a time, up to 500,000 blocks back (~3 days on Arc).
+ *     Honest limits: only token transfers (native sends leave no log,
+ *     and on Arc the native asset IS USDC — live evidence 2026-11-29
+ *     found NO USDC Transfer log for the wallet in 1.5M blocks
+ *     (~8.7 days) despite a $1.19 USDC balance, so a plain native
+ *     USDC send may not emit a Transfer event at all; only Blockscout,
+ *     currently challenge-blocked, would show it), and only as far
+ *     back as the page cap reaches; public nodes rate-limit this hard
+ *     (bsc-dataseed refused even 10-block scans from the dev VM on
+ *     2026-11-28, so the page size halves on limit errors and the scan
+ *     degrades to an error, never to invented data). Etherscan-family
+ *     APIs WITHOUT a key were verified dead the same day
+ *     (Missing/Invalid API Key on ETH / Polygon; "Free API access is
+ *     not supported for this chain" on BNB / Base), and no public
+ *     Blockscout exists for BNB or Polygon — so the log scan is the
+ *     only keyless BNB/Polygon path.
  *
  * Restored 2026-11-27: all chains active again (Arc + BNB scope-down reversed).
  *
@@ -425,19 +439,61 @@ function mapExplorerTx(raw: ExplorerTx, chain: ChainConfig, address: string): Tx
 }
 
 /* ------------------------------------------------------------------ */
-/* Keyless public-RPC Transfer-log scan (BNB / Polygon).   */
+/* Keyless public-RPC Transfer-log scan (all EVM chains, fallback    */
+/* when the explorer sources are unreachable — on Arc Mainnet this   */
+/* is the ONLY working on-chain source: explorer.arc.io answers     */
+/* every API call with a Cloudflare challenge page, verified live    */
+/* 2026-11-29, token-transfers 403 + transactions timeout + the      */
+/* Etherscan-compatible /api endpoint challenged too).               */
 /*                                                                    */
-/* One eth_getLogs call per block page, filtered to the chain's known */
-/* stablecoin contracts, then filtered client-side to transfers      */
-/* where the wallet is sender or receiver. Token symbol/decimals      */
-/* come from on-chain eth_call; block times from eth_getBlockByNumber */
-/* Public nodes rate-limit eth_getLogs hard, so the page size halves  */
-/* on a limit error (2000 -> 100 blocks) instead of failing outright. */
+/* Wallet-centric, NOT contract-centric: two topic-filtered          */
+/* eth_getLogs queries per block page — transfers FROM the wallet     */
+/* (topics[1] = the wallet) and transfers TO it (topics[2] = the    */
+/* wallet) — with NO contract-address filter. A transfer of ANY      */
+/* token is therefore found, including a token the wallet no longer  */
+/* holds, a burned token, a token never imported, and a token the    */
+/* admin registry deleted. The old scan filtered by the wallet's     */
+/* CURRENT token list, so the Nov 28 old-STX burn (1,000,000 STX    */
+/* to the dead address) was invisible twice over: the burned token   */
+/* had already been dropped from the list (zero-balance discovered   */
+/* rows are pruned), and the scan only walked 120,000 blocks back   */
+/* while the burn sits 155,697 blocks back.                          */
+/*                                                                    */
+/* Pages are 5,000 blocks — the Arc RPC refuses 10,000-block ranges  */
+/* with -32012 "requested range too large" (verified live            */
+/* 2026-11-29: 8,000 works, 10,000 fails) — fetched 5 pages at a    */
+/* time, up to 500,000 blocks back (~3 days on Arc at ~0.5s/block,  */
+/* ~2 days on 12s chains). The walk stops early once maxTxs rows    */
+/* are found, so a wallet WITH activity pays only for the pages     */
+/* down to its oldest shown row; a wallet with NO activity walks    */
+/* the whole budget once and then answers from the on-device cache. */
+/* Only token transfers are visible this way — native coin sends    */
+/* leave no log. Public nodes rate-limit eth_getLogs hard, so the   */
+/* page size halves on a limit error (5000 -> 100 blocks) instead   */
+/* of failing outright.                                              */
 /* ------------------------------------------------------------------ */
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const SYMBOL_SELECTOR = '0x95d89b41'; // symbol()
 const DECIMALS_SELECTOR = '0x313ce567'; // decimals()
+
+/** Block range of one log-scan page. 5,000: the Arc RPC answers
+ *  8,000-block ranges but refuses 10,000 (-32012), so 5,000 leaves
+ *  headroom for busier ranges and other chains' nodes. */
+const RPC_LOG_PAGE_BLOCKS = 5000;
+/** Pages walked at most: 100 x 5,000 = 500,000 blocks back. The old
+ *  cap (60 x 2,000 = 120,000) stopped ~17h back on Arc and missed
+ *  the wallet's Nov 28 activity, 155,697+ blocks back. */
+const RPC_LOG_MAX_PAGES = 100;
+/** Pages fetched concurrently per batch: 5 pages x 2 direction
+ *  queries = 10 RPC calls in flight. */
+const RPC_LOG_PAGE_BATCH = 5;
+
+/** An address as a 32-byte log topic (12 zero bytes + 20 address
+ *  bytes), the form eth_getLogs filters on. */
+function padTopicAddress(address: string): string {
+  return `0x${'0'.repeat(24)}${address.slice(2).toLowerCase()}`;
+}
 
 interface RpcLog {
   address: string;
@@ -475,7 +531,7 @@ async function rpcCall(rpcUrl: string, method: string, params: unknown[]): Promi
 
 function isRpcLimitError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
-  return /-32005|-32011|limit exceeded|request limit/i.test(msg);
+  return /-32005|-32011|-32012|limit exceeded|request limit|range too large/i.test(msg);
 }
 
 function hexToUtf8(hex: string): string {
@@ -577,30 +633,24 @@ function topicAddress(topic: string): string {
 }
 
 /** Keyless token-transfer history from the public RPC: Transfer logs
- *  for the chain's known stablecoins, newest first. `tokenAddresses`
- *  adds the caller's contracts (e.g. the wallet's imported tokens) to
- *  the scan list. `rpcUrl` replaces the chain's default public RPC —
- *  it is the admin-set History endpoint when one is configured.
- *  Only token transfers are visible this way — native coin sends
- *  leave no log. Throws when the RPC refuses log queries, so the
- *  caller can report the failure instead of showing an empty list as
- *  if it were fact. */
+ *  involving the wallet (sender OR receiver), for ANY token contract,
+ *  newest first. `tokenAddresses` is retained so existing callers
+ *  keep compiling, but the scan no longer filters by it — the
+ *  wallet-centric topic filter finds transfers of tokens the caller
+ *  never named (burned, sold-out, never imported). `rpcUrl` replaces
+ *  the chain's default public RPC — it is the admin-set History
+ *  endpoint when one is configured. Only token transfers are visible
+ *  this way — native coin sends leave no log. Throws when the RPC
+ *  refuses log queries, so the caller can report the failure instead
+ *  of showing an empty list as if it were fact. */
 export async function fetchRpcLogHistory(
   chain: ChainConfig,
   address: string,
   opts?: { tokenAddresses?: string[]; maxTxs?: number; rpcUrl?: string },
 ): Promise<TxRecord[]> {
   const rpcUrl = opts?.rpcUrl ?? chain.rpcUrl;
-  const configured = [
-    ...(opts?.tokenAddresses ?? []),
-    ...Object.values(chain.stablecoins ?? {}),
-    chain.exitStablecoinAddress,
-  ];
-  const tokens = [...new Set(configured.filter((a): a is string => !!a).map((a) => a.toLowerCase()))];
-  if (tokens.length === 0) {
-    throw new Error(`No known token contracts to scan for history on ${chain.name}.`);
-  }
   const me = address.toLowerCase();
+  const meTopic = padTopicAddress(address);
   const latestHex = (await rpcCall(rpcUrl, 'eth_blockNumber', [])) as string;
   let toBlock = parseInt(latestHex, 16);
   if (!Number.isFinite(toBlock) || toBlock <= 0) throw new Error('RPC returned no latest block.');
@@ -609,22 +659,43 @@ export async function fetchRpcLogHistory(
   const seen = new Set<string>();
   const metaCache = new Map<string, TokenMeta>();
   const timeCache = new Map<string, number>();
-  let pageSize = 2000;
+  let pageSize = RPC_LOG_PAGE_BLOCKS;
   let pages = 0;
-  const MAX_PAGES = 60;
-  while (out.length < maxTxs && pages < MAX_PAGES && toBlock > 0) {
-    const fromBlock = Math.max(0, toBlock - pageSize + 1);
-    let logs: RpcLog[];
+  while (out.length < maxTxs && pages < RPC_LOG_MAX_PAGES && toBlock > 0) {
+    // One batch of pages, newest first, fetched concurrently. The
+    // batch is recomputed from toBlock after a halved page size, so
+    // a limit error never skips a range — it just re-scans it finer.
+    const batch: { fromBlock: number; toBlock: number }[] = [];
+    let cursor = toBlock;
+    for (let i = 0; i < RPC_LOG_PAGE_BATCH && pages + batch.length < RPC_LOG_MAX_PAGES && cursor > 0; i++) {
+      const fromBlock = Math.max(0, cursor - pageSize + 1);
+      batch.push({ fromBlock, toBlock: cursor });
+      cursor = fromBlock - 1;
+    }
+    if (batch.length === 0) break;
+    const hexRange = (fromBlock: number, tb: number): { fromBlock: string; toBlock: string } => ({
+      fromBlock: `0x${fromBlock.toString(16)}`,
+      toBlock: `0x${tb.toString(16)}`,
+    });
+    let batchLogs: RpcLog[][];
     try {
-      const res = (await rpcCall(rpcUrl, 'eth_getLogs', [
-        {
-          fromBlock: `0x${fromBlock.toString(16)}`,
-          toBlock: `0x${toBlock.toString(16)}`,
-          address: tokens,
-          topics: [TRANSFER_TOPIC],
-        },
-      ])) as RpcLog[];
-      logs = Array.isArray(res) ? res : [];
+      batchLogs = await Promise.all(
+        batch.map(async ({ fromBlock, toBlock: tb }) => {
+          const range = hexRange(fromBlock, tb);
+          // Two topic-filtered queries, no contract-address filter:
+          // transfers FROM the wallet, and transfers TO it. A
+          // self-transfer (from == to == me) matches both and is
+          // deduped below by tx hash + log index.
+          const [fromLogs, toLogs] = await Promise.all([
+            rpcCall(rpcUrl, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, meTopic] }]),
+            rpcCall(rpcUrl, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, null, meTopic] }]),
+          ]);
+          return [
+            ...(Array.isArray(fromLogs) ? (fromLogs as RpcLog[]) : []),
+            ...(Array.isArray(toLogs) ? (toLogs as RpcLog[]) : []),
+          ];
+        }),
+      );
     } catch (e) {
       if (isRpcLimitError(e) && pageSize > 100) {
         pageSize = Math.max(100, Math.floor(pageSize / 2));
@@ -632,52 +703,55 @@ export async function fetchRpcLogHistory(
       }
       throw e;
     }
-    pages += 1;
-    for (const log of logs) {
-      if (!log || !Array.isArray(log.topics) || log.topics.length < 3) continue;
-      const from = topicAddress(log.topics[1]);
-      const to = topicAddress(log.topics[2]);
-      if (from !== me && to !== me) continue;
-      const dedupeKey = `${log.transactionHash}:${log.logIndex}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      const tokenAddress = (log.address ?? '').toLowerCase();
-      let meta = metaCache.get(tokenAddress);
-      if (!meta) {
-        meta = await fetchTokenMeta(chain, tokenAddress, rpcUrl);
-        metaCache.set(tokenAddress, meta);
+    pages += batch.length;
+    toBlock = batch[batch.length - 1].fromBlock - 1;
+    for (const logs of batchLogs) {
+      for (const log of logs) {
+        if (!log || !Array.isArray(log.topics) || log.topics.length < 3) continue;
+        const from = topicAddress(log.topics[1]);
+        const to = topicAddress(log.topics[2]);
+        if (from !== me && to !== me) continue;
+        const dedupeKey = `${log.transactionHash}:${log.logIndex}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const tokenAddress = (log.address ?? '').toLowerCase();
+        let meta = metaCache.get(tokenAddress);
+        if (!meta) {
+          meta = await fetchTokenMeta(chain, tokenAddress, rpcUrl);
+          metaCache.set(tokenAddress, meta);
+        }
+        let value = 0n;
+        try {
+          value = BigInt(log.data ?? '0x0');
+        } catch {
+          value = 0n;
+        }
+        const amount = Number(value) / 10 ** meta.decimals;
+        if (!Number.isFinite(amount)) continue;
+        const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache, rpcUrl);
+        const kind: TxKind = from === me ? 'sent' : 'received';
+        const rec: TxRecord = {
+          id: dedupeKey,
+          hash: log.transactionHash,
+          kind,
+          token: meta.symbol,
+          tokenAddress,
+          amount,
+          amountRaw: value.toString(),
+          usd: null,
+          counterparty: kind === 'sent' ? to : from,
+          at,
+          status: 'confirmed',
+          isSpam: false,
+          chainId: chain.id,
+          blockNumber: parseInt(log.blockNumber, 16) || null,
+        };
+        rec.isSpam = isDustOrSpam(rec);
+        out.push(rec);
+        if (out.length >= maxTxs) break;
       }
-      let value = 0n;
-      try {
-        value = BigInt(log.data ?? '0x0');
-      } catch {
-        value = 0n;
-      }
-      const amount = Number(value) / 10 ** meta.decimals;
-      if (!Number.isFinite(amount)) continue;
-      const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache, rpcUrl);
-      const kind: TxKind = from === me ? 'sent' : 'received';
-      const rec: TxRecord = {
-        id: dedupeKey,
-        hash: log.transactionHash,
-        kind,
-        token: meta.symbol,
-        tokenAddress,
-        amount,
-        amountRaw: value.toString(),
-        usd: null,
-        counterparty: kind === 'sent' ? to : from,
-        at,
-        status: 'confirmed',
-        isSpam: false,
-        chainId: chain.id,
-        blockNumber: parseInt(log.blockNumber, 16) || null,
-      };
-      rec.isSpam = isDustOrSpam(rec);
-      out.push(rec);
       if (out.length >= maxTxs) break;
     }
-    toBlock = fromBlock - 1;
   }
   out.sort((a, b) => b.at - a.at);
   return out;
@@ -926,13 +1000,14 @@ export async function fetchHistory(
   // Transfer-log scan. No step asks the user for anything, and no
   // key is ever required: with no key at all the Blockscout and
   // log-scan paths still return real transactions.
-  // NOTE (verified 2026-11-29): Arc's explorer answers some networks
-  // with a challenge page instead of JSON, so Blockscout fails there
-  // and the RPC log scan below becomes the only on-chain source — but
-  // that scan only sees token transfers for known contracts, never
-  // native-asset moves, so an empty scan is NOT proof of no history.
-  // That is why a failed Blockscout always carries `notice`, even
-  // when the scan itself succeeds.
+  // NOTE (verified live 2026-11-29): Arc's explorer answers every
+  // API call with a Cloudflare challenge page instead of JSON, so
+  // Blockscout fails there and the RPC log scan below becomes the
+  // only on-chain source. The scan is wallet-centric — every Transfer
+  // involving the wallet, for any token, up to 500,000 blocks back —
+  // but native-asset moves still leave no log, so an empty scan is
+  // NOT proof of no history. That is why a failed Blockscout always
+  // carries `notice`, even when the scan itself succeeds.
   const bsBase = blockscoutBaseFor(chain);
   let blockscoutFailed = false;
   if (bsBase) {
@@ -983,12 +1058,13 @@ export async function fetchHistory(
     }
   }
   // Keyless fallback: Transfer logs from the public RPC. Token
-  // transfers only, for the chain's known stablecoins (or the
-  // caller's tokenAddresses — the wallet's own tokens, so a transfer
-  // of an imported token is visible too) — never invented, never
-  // key-gated. The admin-set History endpoint, when one is configured,
-  // replaces the chain's default public RPC for this scan (and only
-  // for this scan — the explorer sources above are untouched).
+  // transfers only, for ANY token the wallet sent or received — the
+  // scan is wallet-centric (topic-filtered by the wallet address),
+  // so a transfer of a burned, sold-out or never-imported token is
+  // visible too, never invented, never key-gated. The admin-set
+  // History endpoint, when one is configured, replaces the chain's
+  // default public RPC for this scan (and only for this scan — the
+  // explorer sources above are untouched).
   // When Blockscout already failed, this scan is only a partial view
   // (native-asset moves leave no log), so the note stays.
   try {

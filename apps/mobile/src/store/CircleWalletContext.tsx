@@ -8,8 +8,11 @@
  * - user session: Circle userId + userToken + encryptionKey. The
  *   token + key are SESSION secrets: in-memory state ONLY, never
  *   persisted to kv / SecureStore / logs. The backend issues a fresh
- *   userToken per session (POST /api/circle/users).
- * - wallets: the user's Circle wallets (EOA, Arc Mainnet).
+ *   userToken per session (POST /api/circle/session, after the
+ *   device registers with POST /api/circle/users).
+ * - wallets: the user's Circle wallets (SCA for new wallets since
+ *   2026-11-29, EOA for legacy wallets — both handled side by side,
+ *   SCA preferred; see selectActiveCircleWallet in lib/circle.ts).
  *   Only the wallet id + address are persisted (non-secret, so the
  *   screen can show the last-known address); balances are always
  *   read live from the Arc RPC, never stored.
@@ -26,25 +29,64 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ethers } from 'ethers';
 import { getChain } from '../lib/chains';
+import { fetchAdminSync } from '../lib/adminSync';
+import { CIRCLE_ARC_GATE_OFF, CIRCLE_USYC_YIELD_GATE_OFF, type CircleArcGate, type CircleUsycYieldGate } from '../lib/circleTokens';
 import { recordBroadcastTx } from '../lib/localHistory';
 import {
   CIRCLE_ARC_MAINNET,
+  CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
+  DEFAULT_CIRCLE_AUTH_METHODS,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
   buildSetPinChallengeRequest,
+  buildSignTypedDataChallengeRequest,
   buildTransferChallengeRequest,
   createCircleChallenge,
+  createCircleSession,
   createCircleUser,
+  deriveCircleLoginUserId,
   getCircleConfig,
+  getCircleSdkDeviceId,
+  getOrCreateCircleDeviceUserId,
+  isCircleLoginMethodError,
   listCircleWallets,
   loadCircleSdk,
+  performSocialLogin,
   probeCircleSupport,
+  refreshCircleLoginSession,
+  requestCircleDeviceToken,
+  selectActiveCircleWallet,
+  verifyCircleOtp,
+  visibleCircleAuthMethods,
+  type CircleAuthMethod,
+  type CircleAuthMethods,
   type CircleChallenge,
+  type CircleLoginSession,
   type CircleSdk,
+  type CircleSocialProvider,
   type CircleStatus,
   type CircleUserSession,
   type CircleWallet,
 } from '../lib/circle';
+import {
+  assertCanSignGatewayBurnIntent,
+  buildBurnIntentTypedData,
+  buildGatewayDepositSteps,
+  estimateGatewayTransfer,
+  fetchGatewayBalances,
+  formatUsdcAmount,
+  gatewayWalletAddress,
+  getGatewayChain,
+  parseUsdcAmount,
+  pollGatewayTransferStatus,
+  stringifyBurnIntentTypedData,
+  submitGatewayTransfer,
+  sumAvailableBalance,
+  sumTotalBalance,
+  GATEWAY_USDC_ARC,
+  type GatewayChain,
+  type GatewayTransferStatus,
+} from '../lib/gateway';
 import { buildCircleCreateLockChallenge } from '../lib/circleVault';
 import type { CreateLockOnChainParams } from '../lib/vault';
 import { kvGet, kvSet } from '../lib/storage';
@@ -52,7 +94,19 @@ import { kvGet, kvSet } from '../lib/storage';
 /** Persisted Circle wallet identifiers only (id + address + chain).
  *  No tokens, no keys, no secrets — those live in memory per session. */
 const CIRCLE_WALLETS_KEY = 'stelix.circle.wallets.v1';
-const CIRCLE_USER_ID_KEY = 'stelix.circle.userId.v1';
+
+/** A Circle user session lasts 60 minutes. Refresh after 50, so a
+ *  challenge never starts on a token about to expire. */
+const CIRCLE_SESSION_MAX_AGE_MS = 50 * 60 * 1000;
+
+/** A social / email login session lasts 14 days. Refresh after 13,
+ *  so a challenge never starts on a token about to expire — and the
+ *  user is asked to sign in again only when the refresh itself fails
+ *  (e.g. the refresh token was revoked). */
+const CIRCLE_LOGIN_SESSION_REFRESH_AFTER_MS = 13 * 24 * 60 * 60 * 1000;
+
+/** The 6-digit code Circle emails for an email sign-in. */
+const CIRCLE_OTP_CODE_RE = /^\d{6}$/;
 
 export interface CircleState {
   status: CircleStatus;
@@ -64,26 +118,85 @@ export interface CircleState {
   checking: boolean;
   /** Backend's own view of Circle setup (null = backend not reached). */
   backendConfigured: boolean | null;
+  /** Sign-in methods the admin switched on to mirror Circle Console
+   *  (PIN only until the admin enables more). The sign-in list renders
+   *  only these — never a probed or guessed list. */
+  authMethods: CircleAuthMethods;
+  /** The methods to actually offer: configured minus any hidden after
+   *  a 155720 / 155721 failure (in-memory only — a fresh probe shows
+   *  them again once Console is fixed). */
+  visibleAuthMethods: CircleAuthMethod[];
+  /** How this session signed in: 'pin' (default), 'social' (Google /
+   *  Apple / Facebook) or 'email' (one-time code). Null before any
+   *  session. No PIN setup is needed for social / email sessions. */
+  authMethod: 'pin' | 'social' | 'email' | null;
+  /** Who signed in (social provider + name/email when Circle returned
+   *  them). Shown as plain text; null for PIN sessions. */
+  loginIdentity: { provider?: string; email?: string; name?: string } | null;
+  /** An email sign-in waiting for its code: the address + the
+   *  device-token pair the code is verified against. In-memory only —
+   *  the pair is dropped once the code is verified or cancelled. */
+  emailLogin: { email: string; deviceToken: string; deviceEncryptionKey: string } | null;
+  /** ARC gate for the Circle wallet's default token list (admin-
+   *  controlled, default OFF — see lib/circleTokens.ts). The Circle
+   *  screen lists ARC only when this is on with a valid address. */
+  circleArc: CircleArcGate;
+  /** USYC yield gate for the Circle wallet (admin-controlled, default
+   *  OFF — see lib/circleTokens.ts). The Circle screen shows the
+   *  yield section only when this is on; the section's content is
+   *  the honest unavailable state. */
+  circleUsycYield: CircleUsycYieldGate;
   userId: string | null;
   /** True once the Circle PIN has been set in this session. */
   pinSet: boolean;
   wallets: CircleWallet[];
-  /** The Arc Circle wallet in use (first ARC EOA wallet). */
+  /** The Arc Circle wallet in use: an Arc SCA wallet first (what
+   *  new wallets are), then an Arc EOA wallet (legacy — keeps
+   *  working), then any Arc wallet, then the first wallet. Both
+   *  account types live side by side (see selectActiveCircleWallet
+   *  in lib/circle.ts). */
   activeWallet: CircleWallet | null;
   busy: boolean;
   error: string | null;
+  /** The unified USDC balance (spendable + total, in USDC units) —
+   *  null until the first successful read. Only exists after an
+   *  explicit deposit; never the wallet's on-chain balance. */
+  unifiedBalance: { available: string; total: string } | null;
+  unifiedBalanceLoading: boolean;
   refreshStatus: () => Promise<void>;
   /** Create / restore the Circle user session (backend userToken). */
   ensureUser: () => Promise<CircleUserSession>;
+  /** Sign in with Google, Apple or Facebook (only offered when the
+   *  admin switched the method on). No PIN is involved. */
+  loginWithSocial: (provider: CircleSocialProvider) => Promise<void>;
+  /** Start an email sign-in: asks the backend for a device token,
+   *  which triggers the code email. The code itself is verified by
+   *  loginWithEmailVerify. */
+  loginWithEmailStart: (email: string) => Promise<void>;
+  /** Verify the 6-digit code from the email and sign in. */
+  loginWithEmailVerify: (code: string) => Promise<void>;
+  /** Drop a pending email sign-in (the code email is ignored). */
+  loginWithEmailCancel: () => void;
   /** Set the Circle PIN (first run) via a SET_PIN challenge. */
   setupPin: () => Promise<void>;
-  /** Create an EOA Circle wallet on Arc Mainnet via a challenge. */
+  /** Create an SCA Circle wallet on Arc Mainnet via a challenge. */
   createWallet: () => Promise<CircleWallet | null>;
   refreshWallets: () => Promise<void>;
   /** Send USDC on Arc from the Circle wallet (transfer challenge). */
   sendUsdc: (to: string, amount: number) => Promise<string>;
   /** Create a StelixVault lock via Circle (approve + createLock). */
   createVaultLock: (params: CreateLockOnChainParams) => Promise<string>;
+  /** Re-read the unified USDC balance (available + total). */
+  refreshUnifiedBalance: () => Promise<void>;
+  /** Move Arc USDC into the unified balance (approve + deposit). */
+  depositToUnifiedBalance: (amountUsdc: number) => Promise<{ approveHash: string; depositHash: string }>;
+  /** Spend the unified balance on another chain (estimate -> sign
+   *  -> transfer -> poll). The user approves the signature in the
+   *  Circle PIN UI; Circle's Forwarding Service mints on arrival. */
+  sendUnifiedBalance: (args: {
+    destinationChainId: string;
+    amountUsdc: number;
+  }) => Promise<{ transferId: string; status: GatewayTransferStatus }>;
   clearError: () => void;
 }
 
@@ -146,27 +259,102 @@ function executeChallengeWithSdk(
   });
 }
 
+/** Add a login session's userToken to a challenge-creation input
+ *  (social / email sessions only). The Worker then uses the token as
+ *  the X-User-Token instead of minting one from the userId mapping —
+ *  those users have no mapping. PIN sessions pass the input through
+ *  unchanged. Pure, unit-tested via the login tests. */
+function withLoginAuth(
+  input: Record<string, unknown>,
+  session: CircleUserSession,
+): Record<string, unknown> {
+  if (session.authMethod && session.authMethod !== 'pin' && session.userToken) {
+    return { ...input, userToken: session.userToken };
+  }
+  return input;
+}
+
+/** List wallets for a session: the token path for social / email
+ *  sessions (the login userToken in a header — no userId exists for
+ *  these users), the userId path for PIN sessions. */
+async function listWalletsForSession(session: CircleUserSession): Promise<CircleWallet[]> {
+  if (session.authMethod && session.authMethod !== 'pin' && session.userToken) {
+    return listCircleWallets(undefined, { userToken: session.userToken });
+  }
+  return listCircleWallets(session.userId);
+}
+
+/**
+ * Signing variant of executeChallengeWithSdk: resolves with the
+ * EIP-712 `signature` from result.data instead of a txHash. The
+ * signature is delivered ONLY to the device in the SDK success
+ * result — the server never sees it — so this is the one place the
+ * app can capture it (the caller POSTs it to the Gateway API).
+ * Existing callers of executeChallengeWithSdk are untouched.
+ */
+export function executeSigningChallengeWithSdk(
+  sdk: CircleSdk,
+  session: CircleUserSession,
+  challenge: CircleChallenge,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    try {
+      sdk.execute(
+        session.userToken,
+        session.encryptionKey,
+        [challenge.challengeId],
+        (result) => {
+          const data = result.result.data;
+          if (result.result.status === 'COMPLETE') {
+            const signature = data?.signature ?? '';
+            if (/^0x[0-9a-fA-F]+$/.test(signature)) {
+              resolve(signature);
+            } else {
+              reject(new Error('The signature was not returned. Nothing was sent.'));
+            }
+          } else {
+            reject(new Error(`Circle challenge did not complete (status: ${result.result.status}). Nothing was signed.`));
+          }
+        },
+        (err) => {
+          reject(new Error(err.message || 'Could not start signing. Nothing was signed.'));
+        },
+      );
+    } catch (e) {
+      reject(e instanceof Error ? e : new Error('Could not complete signing. Nothing was signed.'));
+    }
+  });
+}
+
 export function CircleWalletProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<CircleStatus>('checking');
   const [statusMessage, setStatusMessage] = useState('Checking…');
   const [checking, setChecking] = useState(true);
   const [backendConfigured, setBackendConfigured] = useState<boolean | null>(null);
+  const [circleArc, setCircleArc] = useState<CircleArcGate>(CIRCLE_ARC_GATE_OFF);
+  const [circleUsycYield, setCircleUsycYield] = useState<CircleUsycYieldGate>(CIRCLE_USYC_YIELD_GATE_OFF);
+  const [authMethods, setAuthMethods] = useState<CircleAuthMethods>(DEFAULT_CIRCLE_AUTH_METHODS);
+  // Methods hidden after a 155720 / 155721 failure (in-memory only —
+  // a fresh probe clears them, so a fixed Console shows them again).
+  const [hiddenAuthMethods, setHiddenAuthMethods] = useState<CircleAuthMethod[]>([]);
+  const [authMethod, setAuthMethod] = useState<'pin' | 'social' | 'email' | null>(null);
+  const [loginIdentity, setLoginIdentity] = useState<{ provider?: string; email?: string; name?: string } | null>(null);
+  const [emailLogin, setEmailLogin] = useState<{ email: string; deviceToken: string; deviceEncryptionKey: string } | null>(null);
+  const visibleAuthMethods = useMemo(
+    () => visibleCircleAuthMethods(authMethods, hiddenAuthMethods),
+    [authMethods, hiddenAuthMethods],
+  );
   const [userId, setUserId] = useState<string | null>(null);
   const [pinSet, setPinSet] = useState(false);
   const [wallets, setWallets] = useState<CircleWallet[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unifiedBalance, setUnifiedBalance] = useState<{ available: string; total: string } | null>(null);
+  const [unifiedBalanceLoading, setUnifiedBalanceLoading] = useState(false);
   // Session secrets — memory only, never persisted.
   const sessionRef = useRef<CircleUserSession | null>(null);
 
-  const activeWallet = useMemo(
-    () =>
-      wallets.find((w) => w.blockchain === CIRCLE_ARC_MAINNET && w.accountType === 'EOA') ??
-      wallets.find((w) => w.blockchain === CIRCLE_ARC_MAINNET) ??
-      wallets[0] ??
-      null,
-    [wallets],
-  );
+  const activeWallet = useMemo(() => selectActiveCircleWallet(wallets), [wallets]);
 
   const refreshStatus = useCallback(async () => {
     setChecking(true);
@@ -179,9 +367,23 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       // App ID (the endpoints are what actually create wallets).
       const cfg = await getCircleConfig();
       setBackendConfigured(cfg ? cfg.configured : null);
+      // Sign-in methods the admin switched on (PIN-only fallback when
+      // the backend serves none). A fresh probe clears any method
+      // hidden after a login failure — a fixed Console shows it again.
+      setAuthMethods(cfg?.authMethods ?? DEFAULT_CIRCLE_AUTH_METHODS);
+      setHiddenAuthMethods([]);
       if (cfg && !cfg.configured && probe.status === 'ready') {
         setStatus('not-configured');
         setStatusMessage('This wallet is not set up yet. Please check back later.');
+      }
+      // ARC gate for the default token list (same /api/sync the
+      // custodial wallet polls — never throws, null keeps OFF).
+      const sync = await fetchAdminSync();
+      if (sync) {
+        setCircleArc(sync.circleArc ?? CIRCLE_ARC_GATE_OFF);
+        // USYC yield gate: same sync, same fallback — OFF until the
+        // admin switches it on.
+        setCircleUsycYield(sync.circleUsycYield ?? CIRCLE_USYC_YIELD_GATE_OFF);
       }
     } finally {
       setChecking(false);
@@ -195,7 +397,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       await refreshStatus();
       setWallets(await loadPersistedWallets());
       try {
-        setUserId(await kvGet(CIRCLE_USER_ID_KEY));
+        setUserId(await getOrCreateCircleDeviceUserId());
       } catch {
         // No stored user id — a fresh session starts anonymous.
       }
@@ -210,15 +412,66 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
 
   const ensureUser = useCallback(async (): Promise<CircleUserSession> => {
     requireReady();
-    if (sessionRef.current) return sessionRef.current;
-    const session = await createCircleUser();
-    sessionRef.current = session;
-    setUserId(session.userId);
-    try {
-      await kvSet(CIRCLE_USER_ID_KEY, session.userId);
-    } catch {
-      // Best-effort.
+    const current = sessionRef.current;
+    // Social / email login session (14-day userToken): fresh for 13
+    // days, then refresh with the login result's refreshToken. A
+    // failed refresh (revoked / expired) clears the session and asks
+    // the user to sign in again — the PIN re-mint below must never
+    // run for a login session, it would mint a session for a different
+    // (device) user. A login session with no refreshToken cannot
+    // refresh either: same sign-in-again path.
+    if (current && current.authMethod && current.authMethod !== 'pin') {
+      if (Date.now() - (current.issuedAt ?? 0) < CIRCLE_LOGIN_SESSION_REFRESH_AFTER_MS) {
+        return current;
+      }
+      if (!current.refreshToken) {
+        sessionRef.current = null;
+        setAuthMethod(null);
+        setLoginIdentity(null);
+        throw new Error('Your sign-in expired. Sign in again.');
+      }
+      try {
+        const sdk = await loadCircleSdk();
+        const deviceId = sdk ? getCircleSdkDeviceId(sdk) : '';
+        const refreshed = await refreshCircleLoginSession({
+          userToken: current.userToken,
+          refreshToken: current.refreshToken,
+          ...(deviceId ? { deviceId } : {}),
+        });
+        const next: CircleUserSession = {
+          ...current,
+          userToken: refreshed.userToken,
+          encryptionKey: refreshed.encryptionKey,
+          refreshToken: refreshed.refreshToken ?? current.refreshToken,
+          issuedAt: Date.now(),
+        };
+        sessionRef.current = next;
+        return next;
+      } catch (e) {
+        sessionRef.current = null;
+        setAuthMethod(null);
+        setLoginIdentity(null);
+        throw e instanceof Error ? e : new Error('Your sign-in expired. Sign in again.');
+      }
     }
+    const fresh = current;
+    if (fresh && Date.now() - (fresh.issuedAt ?? 0) < CIRCLE_SESSION_MAX_AGE_MS) {
+      return fresh;
+    }
+    // The session path, end to end (fixed 2026-11-29 — see
+    // CIRCLE.md): the device id is a UUID this device generated;
+    // POST /api/circle/users registers it with Circle (idempotent);
+    // POST /api/circle/session then mints a fresh 60-minute
+    // userToken + encryptionKey for that mapped user. The old client
+    // posted {} with no userId and expected a session back from the
+    // users endpoint — the Worker never returned one, so no mobile
+    // Circle call could ever have completed.
+    const deviceUserId = await getOrCreateCircleDeviceUserId();
+    setUserId(deviceUserId);
+    await createCircleUser(deviceUserId);
+    const session = await createCircleSession(deviceUserId);
+    sessionRef.current = session;
+    setAuthMethod('pin');
     return session;
   }, [requireReady]);
 
@@ -234,13 +487,34 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     [ensureUser],
   );
 
+  /** Execute a SIGN_TYPED_DATA challenge and resolve the EIP-712
+   *  signature (not a txHash). The signature exists only in the SDK
+   *  result on this device — it is never sent to the backend. */
+  const executeSigningChallenge = useCallback(
+    async (challenge: CircleChallenge): Promise<string> => {
+      const session = await ensureUser();
+      const sdk = await loadCircleSdk();
+      if (!sdk) {
+        throw new Error('Circle could not start. Try again.');
+      }
+      return executeSigningChallengeWithSdk(sdk, session, challenge);
+    },
+    [ensureUser],
+  );
+
   const setupPin = useCallback(async (): Promise<void> => {
     requireReady();
     setBusy(true);
     setError(null);
     try {
       const session = await ensureUser();
-      const challenge = await createCircleChallenge(buildSetPinChallengeRequest(session.userId));
+      // PIN setup also creates the first wallet at Circle, so the
+      // initialize challenge carries the new-wallet account type
+      // (SCA) — otherwise the first wallet would be EOA and the later
+      // createWallet call would make a second, SCA one.
+      const challenge = await createCircleChallenge(
+        buildSetPinChallengeRequest(session.userId, CIRCLE_NEW_WALLET_ACCOUNT_TYPE),
+      );
       await executeChallenge(challenge);
       setPinSet(true);
     } catch (e) {
@@ -256,7 +530,9 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     if (status !== 'ready') return;
     try {
       const session = sessionRef.current ?? (await ensureUser());
-      const list = await listCircleWallets(session.userId);
+      // Login sessions list by token (no userId exists for them);
+      // PIN sessions list by the mapped device user id.
+      const list = await listWalletsForSession(session);
       setWallets(list);
       await persistWallets(list);
     } catch (e) {
@@ -266,6 +542,147 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     }
   }, [ensureUser, status]);
 
+  /** Hide a sign-in method after it fails with Circle 155720 /
+   *  155721 (not set up in Console, or its native setup missing).
+   *  In-memory only — a fresh probe shows it again. */
+  const hideAuthMethod = useCallback((method: CircleAuthMethod) => {
+    setHiddenAuthMethods((prev) => (prev.includes(method) ? prev : [...prev, method]));
+  }, []);
+
+  /** Store a social / email login result as the in-memory session
+   *  (secrets never persisted) and load its wallets. The session's
+   *  userId is the derived login key (social:<provider>:<uuid> /
+   *  email:<address>), or the device id when the result carries no
+   *  identity — it is only a label; challenges + wallets resolve by
+   *  the login userToken, never by this key. */
+  const applyLoginResult = useCallback(
+    async (result: CircleLoginSession, method: 'social' | 'email', fallbackEmail?: string): Promise<void> => {
+      const derived = deriveCircleLoginUserId({
+        provider: result.provider,
+        socialUserUUID: result.socialUserUUID,
+        email: result.email ?? fallbackEmail,
+      });
+      const userId = derived ?? (await getOrCreateCircleDeviceUserId());
+      const session: CircleUserSession = {
+        userId,
+        userToken: result.userToken,
+        encryptionKey: result.encryptionKey,
+        refreshToken: result.refreshToken,
+        authMethod: method,
+        issuedAt: Date.now(),
+      };
+      sessionRef.current = session;
+      setUserId(userId);
+      setAuthMethod(method);
+      setPinSet(false);
+      setLoginIdentity({
+        ...(result.provider ? { provider: result.provider } : {}),
+        ...(result.email ?? fallbackEmail ? { email: result.email ?? fallbackEmail } : {}),
+        ...(result.name ? { name: result.name } : {}),
+      });
+      const list = await listWalletsForSession(session);
+      setWallets(list);
+      await persistWallets(list);
+    },
+    [],
+  );
+
+  const loginWithSocial = useCallback(
+    async (provider: CircleSocialProvider): Promise<void> => {
+      requireReady();
+      const method: CircleAuthMethod =
+        provider === 'Google' ? 'google' : provider === 'Apple' ? 'apple' : 'facebook';
+      setBusy(true);
+      setError(null);
+      try {
+        const sdk = await loadCircleSdk();
+        if (!sdk) throw new Error('Circle could not start. Try again.');
+        const deviceId = getCircleSdkDeviceId(sdk);
+        if (!deviceId) throw new Error('Circle could not start. Try again.');
+        // The device-token pair comes from the Worker (API-key-gated);
+        // the provider sheet opens on the phone in performLogin.
+        const pair = await requestCircleDeviceToken({ kind: 'social', deviceId });
+        const result = await performSocialLogin(sdk, provider, pair.deviceToken, pair.deviceEncryptionKey);
+        await applyLoginResult(result, 'social');
+      } catch (e) {
+        // 155720 / 155721 means this method is not set up (Console
+        // or native setup missing): hide the button instead of
+        // offering a sign-in that cannot work.
+        if (isCircleLoginMethodError(e)) hideAuthMethod(method);
+        const msg = e instanceof Error ? e.message : 'Sign-in did not work. Try again.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyLoginResult, hideAuthMethod, requireReady],
+  );
+
+  const loginWithEmailStart = useCallback(
+    async (email: string): Promise<void> => {
+      requireReady();
+      const clean = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+        throw new Error('Enter a valid email address.');
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const sdk = await loadCircleSdk();
+        if (!sdk) throw new Error('Circle could not start. Try again.');
+        const deviceId = getCircleSdkDeviceId(sdk);
+        if (!deviceId) throw new Error('Circle could not start. Try again.');
+        // The Worker call also triggers Circle sending the code to
+        // this address (via the SMTP provider set in Console).
+        const pair = await requestCircleDeviceToken({ kind: 'email', deviceId, email: clean });
+        setEmailLogin({ email: clean, deviceToken: pair.deviceToken, deviceEncryptionKey: pair.deviceEncryptionKey });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Could not send the code. Try again.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [requireReady],
+  );
+
+  const loginWithEmailVerify = useCallback(
+    async (code: string): Promise<void> => {
+      requireReady();
+      const pending = emailLogin;
+      if (!pending) throw new Error('Enter your email first — the code goes to that address.');
+      const clean = code.trim();
+      if (!CIRCLE_OTP_CODE_RE.test(clean)) {
+        throw new Error('Enter the 6-digit code from the email.');
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const sdk = await loadCircleSdk();
+        if (!sdk) throw new Error('Circle could not start. Try again.');
+        // Explicit-code path: the app passes the typed code — the SDK
+        // does not prompt for it (see lib/circle.ts).
+        const result = await verifyCircleOtp(sdk, clean, pending.deviceToken, pending.deviceEncryptionKey);
+        setEmailLogin(null);
+        await applyLoginResult(result, 'email', pending.email);
+      } catch (e) {
+        if (isCircleLoginMethodError(e)) hideAuthMethod('emailOtp');
+        const msg = e instanceof Error ? e.message : 'That code did not work. Try again.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyLoginResult, emailLogin, hideAuthMethod, requireReady],
+  );
+
+  const loginWithEmailCancel = useCallback(() => {
+    setEmailLogin(null);
+  }, []);
+
   const createWallet = useCallback(async (): Promise<CircleWallet | null> => {
     requireReady();
     setBusy(true);
@@ -273,16 +690,15 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     try {
       const session = await ensureUser();
       const challenge = await createCircleChallenge(
-        buildCreateWalletChallengeRequest(session.userId, CIRCLE_ARC_MAINNET),
+        withLoginAuth(buildCreateWalletChallengeRequest(session.userId, CIRCLE_ARC_MAINNET), session),
       );
       await executeChallenge(challenge);
-      const list = await listCircleWallets(session.userId);
+      const list = await listWalletsForSession(session);
       setWallets(list);
       await persistWallets(list);
-      const created =
-        list.find((w) => w.blockchain === CIRCLE_ARC_MAINNET && w.accountType === 'EOA') ??
-        list[0] ??
-        null;
+      // Prefer the SCA wallet just created; an EOA wallet from an
+      // older client still counts (see selectActiveCircleWallet).
+      const created = selectActiveCircleWallet(list);
       if (!created) {
         throw new Error('The wallet was not created. Please try again later.');
       }
@@ -305,14 +721,17 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       try {
         const session = await ensureUser();
         const challenge = await createCircleChallenge(
-          buildTransferChallengeRequest({
-            userId: session.userId,
-            walletId: activeWallet.id,
-            to,
-            amount,
-            tokenSymbol: 'USDC',
-            blockchain: CIRCLE_ARC_MAINNET,
-          }),
+          withLoginAuth(
+            buildTransferChallengeRequest({
+              userId: session.userId,
+              walletId: activeWallet.id,
+              to,
+              amount,
+              tokenSymbol: 'USDC',
+              blockchain: CIRCLE_ARC_MAINNET,
+            }),
+            session,
+          ),
         );
         const txHash = await executeChallenge(challenge);
         if (!txHash) throw new Error('The transfer finished but could not be confirmed. Check History.');
@@ -358,15 +777,18 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
         let lastTxHash = '';
         for (const step of built.steps) {
           const challenge = await createCircleChallenge(
-            buildContractExecutionChallengeRequest({
-              userId: session.userId,
-              walletId: activeWallet.id,
-              contractAddress: step.contractAddress,
-              abiFunctionSignature: step.abiFunctionSignature,
-              abiParameters: step.abiParameters,
-              callData: step.callData,
-              blockchain: CIRCLE_ARC_MAINNET,
-            }),
+            withLoginAuth(
+              buildContractExecutionChallengeRequest({
+                userId: session.userId,
+                walletId: activeWallet.id,
+                contractAddress: step.contractAddress,
+                abiFunctionSignature: step.abiFunctionSignature,
+                abiParameters: step.abiParameters,
+                callData: step.callData,
+                blockchain: CIRCLE_ARC_MAINNET,
+              }),
+              session,
+            ),
           );
           const stepHash = await executeChallenge(challenge);
           // Each Circle step is its own broadcast tx: record the
@@ -405,6 +827,208 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     [activeWallet, ensureUser, executeChallenge, requireReady],
   );
 
+  const refreshUnifiedBalance = useCallback(async (): Promise<void> => {
+    if (!activeWallet) return;
+    setUnifiedBalanceLoading(true);
+    try {
+      // The Circle wallet is Arc mainnet, so the Gateway balance is
+      // read on mainnet. Only the unified balance — never the
+      // wallet's on-chain Arc balance — is summed here.
+      const rows = await fetchGatewayBalances('mainnet', { depositor: activeWallet.address });
+      setUnifiedBalance({
+        available: formatUsdcAmount(sumAvailableBalance(rows)),
+        total: formatUsdcAmount(sumTotalBalance(rows)),
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load your balance. Try again.');
+    } finally {
+      setUnifiedBalanceLoading(false);
+    }
+  }, [activeWallet]);
+
+  const depositToUnifiedBalance = useCallback(
+    async (amountUsdc: number): Promise<{ approveHash: string; depositHash: string }> => {
+      requireReady();
+      if (!activeWallet) throw new Error('No Circle wallet yet — create one first.');
+      if (!(amountUsdc > 0)) throw new Error('Enter an amount greater than 0.');
+      // A plain transfer to the GatewayWallet is NOT credited (funds
+      // lost) — deposits always go through approve + deposit, each
+      // approved in the Circle PIN UI. The deposit is an on-chain
+      // transaction, which is also what lets the wallet sign typed
+      // data afterwards (SCA wallets cannot sign before their first
+      // on-chain transaction).
+      let amountBaseUnits: string;
+      try {
+        amountBaseUnits = parseUsdcAmount(String(amountUsdc));
+      } catch {
+        throw new Error('Enter an amount in USDC, up to 6 decimal places.');
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const session = await ensureUser();
+        const steps = buildGatewayDepositSteps({ network: 'mainnet', amountBaseUnits });
+        let approveHash = '';
+        let depositHash = '';
+        for (const step of steps) {
+          const challenge = await createCircleChallenge(
+            withLoginAuth(
+              buildContractExecutionChallengeRequest({
+                userId: session.userId,
+                walletId: activeWallet.id,
+                contractAddress: step.contractAddress,
+                abiFunctionSignature: step.abiFunctionSignature,
+                abiParameters: step.abiParameters,
+                callData: step.callData,
+                blockchain: CIRCLE_ARC_MAINNET,
+              }),
+              session,
+            ),
+          );
+          const stepHash = await executeChallenge(challenge);
+          if (!stepHash) throw new Error('The deposit finished but could not be confirmed. Check History.');
+          if (step.kind === 'approve') {
+            approveHash = stepHash;
+            await recordBroadcastTx({
+              hash: stepHash,
+              chain: 'arc-mainnet',
+              wallet: activeWallet.address,
+              type: 'approve',
+              tokenSymbol: 'USDC',
+              tokenAddress: GATEWAY_USDC_ARC,
+              amount: amountUsdc.toString(),
+              amountRaw: amountBaseUnits,
+              from: activeWallet.address,
+              to: gatewayWalletAddress('mainnet'),
+              timestamp: Date.now(),
+            });
+          } else {
+            depositHash = stepHash;
+            await recordBroadcastTx({
+              hash: stepHash,
+              chain: 'arc-mainnet',
+              wallet: activeWallet.address,
+              type: 'send',
+              tokenSymbol: 'USDC',
+              tokenAddress: GATEWAY_USDC_ARC,
+              amount: amountUsdc.toString(),
+              amountRaw: amountBaseUnits,
+              from: activeWallet.address,
+              to: gatewayWalletAddress('mainnet'),
+              timestamp: Date.now(),
+            });
+          }
+        }
+        await refreshUnifiedBalance();
+        return { approveHash, depositHash };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Could not add to your balance. Nothing was moved.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeWallet, ensureUser, executeChallenge, refreshUnifiedBalance, requireReady],
+  );
+
+  const sendUnifiedBalance = useCallback(
+    async (args: {
+      destinationChainId: string;
+      amountUsdc: number;
+    }): Promise<{ transferId: string; status: GatewayTransferStatus }> => {
+      requireReady();
+      if (!activeWallet) throw new Error('No Circle wallet yet — create one first.');
+      const destination: GatewayChain | null = getGatewayChain(args.destinationChainId);
+      if (!destination) throw new Error('Pick a destination to send to.');
+      if (!(args.amountUsdc > 0)) throw new Error('Enter an amount greater than 0.');
+      let amountBaseUnits: string;
+      try {
+        amountBaseUnits = parseUsdcAmount(String(args.amountUsdc));
+      } catch {
+        throw new Error('Enter an amount in USDC, up to 6 decimal places.');
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        // Spend only what is available — never the total, which can
+        // include funds still settling. This check is ALSO the
+        // deposit-before-signing gate for SCA wallets: an available
+        // balance can only come from a deposit (two on-chain
+        // transactions from this wallet), so an SCA wallet with no
+        // available balance is refused here with an honest message
+        // instead of failing cryptically at the signing challenge
+        // (SCA wallets cannot sign typed data before their first
+        // on-chain transaction — see assertCanSignGatewayBurnIntent).
+        const rows = await fetchGatewayBalances('mainnet', { depositor: activeWallet.address });
+        const available = sumAvailableBalance(rows);
+        assertCanSignGatewayBurnIntent({
+          accountType: activeWallet.accountType,
+          availableBalanceBaseUnits: available,
+          amountBaseUnits,
+        });
+        const session = await ensureUser();
+        const source = getGatewayChain('arc');
+        if (!source) throw new Error('Could not start the transfer. Try again.');
+        // Estimate first with placeholder limits: the estimate is the
+        // authoritative fee, and it returns the maxFee +
+        // maxBlockHeight the real intent must carry. Never sign with
+        // a guessed limit (and never maxUint256 in production).
+        const draft = buildBurnIntentTypedData({
+          network: 'mainnet',
+          source,
+          destination,
+          walletAddress: activeWallet.address,
+          valueBaseUnits: amountBaseUnits,
+          maxFeeBaseUnits: '0',
+          maxBlockHeight: '1',
+        });
+        const estimate = await estimateGatewayTransfer('mainnet', draft.message);
+        const typedData = buildBurnIntentTypedData({
+          network: 'mainnet',
+          source,
+          destination,
+          walletAddress: activeWallet.address,
+          valueBaseUnits: amountBaseUnits,
+          maxFeeBaseUnits: estimate.maxFeeBaseUnits,
+          maxBlockHeight: estimate.maxBlockHeight,
+        });
+        const challenge = await createCircleChallenge(
+          withLoginAuth(
+            buildSignTypedDataChallengeRequest({
+              userId: session.userId,
+              walletId: activeWallet.id,
+              typedData: stringifyBurnIntentTypedData(typedData),
+            }),
+            session,
+          ),
+        );
+        // The signature lives only in the SDK result on this device.
+        const signature = await executeSigningChallenge(challenge);
+        // The Forwarding Service mints on the destination chain:
+        // the Arc-only Circle wallet cannot submit the mint itself.
+        const result = await submitGatewayTransfer(
+          'mainnet',
+          [{ burnIntent: typedData.message, signature }],
+          { enableForwarder: true },
+        );
+        // Attestations expire after 10 minutes; the poll watches for
+        // finalized / failed / expired (~2 minutes, then the screen
+        // reports the last seen state honestly).
+        const polled = await pollGatewayTransferStatus('mainnet', result.transferId);
+        await refreshUnifiedBalance();
+        return { transferId: result.transferId, status: polled.status };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Could not send. Nothing was sent.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeWallet, ensureUser, executeSigningChallenge, refreshUnifiedBalance, requireReady],
+  );
+
   const clearError = useCallback(() => setError(null), []);
 
   const value = useMemo<CircleState>(
@@ -414,25 +1038,45 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       ready: status === 'ready',
       checking,
       backendConfigured,
+      authMethods,
+      visibleAuthMethods,
+      authMethod,
+      loginIdentity,
+      emailLogin,
+      circleArc,
+      circleUsycYield,
       userId,
       pinSet,
       wallets,
       activeWallet,
       busy,
       error,
+      unifiedBalance,
+      unifiedBalanceLoading,
       refreshStatus,
       ensureUser,
+      loginWithSocial,
+      loginWithEmailStart,
+      loginWithEmailVerify,
+      loginWithEmailCancel,
       setupPin,
       createWallet,
       refreshWallets,
       sendUsdc,
       createVaultLock,
+      refreshUnifiedBalance,
+      depositToUnifiedBalance,
+      sendUnifiedBalance,
       clearError,
     }),
     [
-      status, statusMessage, checking, backendConfigured, userId, pinSet,
-      wallets, activeWallet, busy, error, refreshStatus, ensureUser,
-      setupPin, createWallet, refreshWallets, sendUsdc, createVaultLock, clearError,
+      status, statusMessage, checking, backendConfigured, authMethods, visibleAuthMethods,
+      authMethod, loginIdentity, emailLogin, circleArc, circleUsycYield, userId, pinSet,
+      wallets, activeWallet, busy, error, unifiedBalance, unifiedBalanceLoading,
+      refreshStatus, ensureUser,
+      loginWithSocial, loginWithEmailStart, loginWithEmailVerify, loginWithEmailCancel,
+      setupPin, createWallet, refreshWallets, sendUsdc, createVaultLock,
+      refreshUnifiedBalance, depositToUnifiedBalance, sendUnifiedBalance, clearError,
     ],
   );
 

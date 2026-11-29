@@ -29,6 +29,7 @@
  */
 import { ethers } from 'ethers';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, type ChainConfig } from './chains';
+import { CIRCLE_ARC_GATE_OFF, resolveCircleDefaultTokens, type CircleArcGate } from './circleTokens';
 import { fetchDexScreenerToken, fetchMajorPrices } from './prices';
 import { fetchSolanaBalances } from './solana';
 import { getExplorerApiKeyAsync } from './history';
@@ -616,7 +617,8 @@ export function rowsBelongToChain(tokens: TokenBalance[], chainId: string): bool
 
 /** Rows to show the instant a chain is picked: the cached rows for
  *  that chain when they exist and belong to it, otherwise null — the
- *  caller then shows an empty list, never another chain's rows.
+ *  caller then paints the known default rows (defaultRowsForChain),
+ *  never another chain's rows and never an empty list.
  *  Pure, unit-tested. setChain calls this BEFORE any network read,
  *  so cached rows render before the live refresh resolves. */
 export function instantTokensForChain(
@@ -625,6 +627,67 @@ export function instantTokensForChain(
 ): TokenBalance[] | null {
   if (!cached || cached.length === 0) return null;
   return rowsBelongToChain(cached, chainId) ? cached : null;
+}
+
+/** Rows to paint the instant a chain is picked when there is NO
+ *  cached list for it: the chain's native asset + every VISIBLE
+ *  registry token for the chain, built only from data already on
+ *  the phone (chain config + last-good admin sync) — no network
+ *  read, so the list is never blank while the live refresh runs.
+ *  Balances start at 0 with no price; the background refresh
+ *  replaces these rows with live balances and prices in place, in
+ *  the same order (sortMyAssets — the same order fetchBalances
+ *  produces, so the rows do not jump when the live list lands).
+ *
+ *  Default stablecoins the admin has NOT registered carry no
+ *  on-chain decimals on the phone, so they are NOT invented here —
+ *  the live refresh adds them (resolveDefaultStables reads their
+ *  metadata on-chain). A hidden registry row never appears.
+ *  The list is never empty: the native row alone is still a row.
+ *  Pure, unit-tested. */
+export function defaultRowsForChain(
+  chain: ChainConfig,
+  registry: RegistryTokenInput[] = [],
+): TokenBalance[] {
+  const native: TokenBalance = {
+    symbol: chain.nativeSymbol,
+    name: chain.nativeName,
+    chainId: chain.id,
+    address: '',
+    decimals: chain.kind === 'evm' ? EVM_NATIVE_RPC_DECIMALS : chain.nativeDecimals,
+    balance: 0,
+    balanceRaw: '0',
+    locked: 0,
+    priceUsd: null,
+    price: null,
+    change24h: null,
+    priceSource: 'unavailable',
+    priceUpdatedAt: null,
+    verified: nativeAssetVerified(registry, chain),
+    isSpam: false,
+  };
+  const rows: TokenBalance[] = registry
+    .filter((r) => r.chainId === chain.id && r.hidden !== true)
+    .map((r) => ({
+      symbol: r.symbol,
+      name: r.name ?? r.symbol,
+      chainId: chain.id,
+      address: r.address,
+      decimals: r.decimals,
+      balance: 0,
+      balanceRaw: '0',
+      locked: 0,
+      priceUsd: null,
+      price: null,
+      change24h: null,
+      priceSource: 'unavailable',
+      priceUpdatedAt: null,
+      logoUrl: r.logoUrl ?? null,
+      verified: r.verified,
+      sortOrder: r.sortOrder,
+      isSpam: false,
+    }));
+  return excludeRegistryHiddenTokens(sortMyAssets([native, ...rows], chain), registry);
 }
 
 /** Drop rows for the given addresses from a cached / listed set
@@ -1000,6 +1063,7 @@ export async function fetchBalances(
   address: string,
   importedTokens?: ImportedToken[],
   registryTokens?: RegistryTokenInput[],
+  circleArc?: CircleArcGate,
 ): Promise<BalancesResult> {
   const chain = getChain(chainId);
   const startedAt = Date.now();
@@ -1099,7 +1163,22 @@ export async function fetchBalances(
   // auto-discovery run BEFORE balances are read, so the new rows get
   // balances and prices in the same pass. Both are silent on failure.
   const stables = await resolveDefaultStables(chain, imported, registryTokens ?? []);
-  const withStables = [...imported, ...stables];
+  // Circle default tokens (EURC / USYC / cirBTC, plus ARC when the
+  // admin gate allows it) — the SAME shared list the Circle wallet
+  // screen shows, so the custodial Arc view lists them too with no
+  // duplicated list and no hand-added registry rows. Pinned verified
+  // rows: they show at $0.00 and are never pruned as discovered rows.
+  // USDC is not re-added here — it is already the native row on Arc.
+  const circleTokens =
+    chain.id === 'arc-mainnet'
+      ? await resolveCircleDefaultTokens(
+          chain,
+          [...imported, ...stables],
+          registryTokens ?? [],
+          circleArc ?? CIRCLE_ARC_GATE_OFF,
+        )
+      : [];
+  const withStables = [...imported, ...stables, ...circleTokens];
   // Hidden-set hook (the ONLY discovery-path change): a token the user
   // toggled off in the import screen is skipped here, so it cannot
   // reappear on the next refresh. Derived rows (registry, default

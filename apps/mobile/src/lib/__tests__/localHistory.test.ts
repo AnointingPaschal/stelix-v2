@@ -6,6 +6,7 @@ import {
   listAllPendingLocalTxs,
   listLocalTxs,
   listLocalTxsForChain,
+  listRecentBridgeTxs,
   pollPendingLocalTxs,
   pruneLocalTxs,
   recordLocalTx,
@@ -219,5 +220,40 @@ describe('pollPendingLocalTxs (receipt poller)', () => {
     expect(hashes).toContain('0x7771');
     expect(hashes).toContain('0x7772');
     expect(hashes).not.toContain('0x7773');
+  });
+});
+
+describe('listRecentBridgeTxs', () => {
+  it('returns only bridge-type records, newest first, across chains', async () => {
+    const w = freshWallet();
+    await recordLocalTx(
+      makeTx({ wallet: w, chain: 'arc-mainnet', hash: `0x${'a'.repeat(64)}`, type: 'bridge', timestamp: NOW - 2000 }),
+    );
+    await recordLocalTx(
+      makeTx({ wallet: w, chain: 'base', hash: `0x${'b'.repeat(64)}`, type: 'bridge', timestamp: NOW }),
+    );
+    await recordLocalTx(
+      makeTx({ wallet: w, chain: 'arc-mainnet', hash: `0x${'c'.repeat(64)}`, type: 'send', timestamp: NOW + 1000 }),
+    );
+    const rows = await listRecentBridgeTxs(5);
+    expect(rows.map((r) => r.hash)).toEqual([`0x${'b'.repeat(64)}`, `0x${'a'.repeat(64)}`]);
+  });
+
+  it('returns an empty list when no bridge transfer was ever recorded', async () => {
+    const w = freshWallet();
+    await recordLocalTx(makeTx({ wallet: w, chain: 'arc-mainnet', hash: `0x${'d'.repeat(64)}`, type: 'send' }));
+    await expect(listRecentBridgeTxs(5)).resolves.toEqual([]);
+  });
+
+  it('respects the limit', async () => {
+    const w = freshWallet();
+    for (let i = 0; i < 3; i++) {
+      await recordLocalTx(
+        makeTx({ wallet: w, chain: 'arc-mainnet', hash: `0x${String(i).repeat(64)}`, type: 'bridge', timestamp: NOW + i }),
+      );
+    }
+    const rows = await listRecentBridgeTxs(2);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].timestamp).toBe(NOW + 2);
   });
 });

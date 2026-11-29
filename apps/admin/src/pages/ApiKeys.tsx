@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { KeyRound, Save, ShieldCheck, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { KeyRound, Pencil, Save, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, type ApiKeyRow } from '../lib/api'
 import { LiveNote, PageHeader, SectionTitle } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
@@ -12,6 +12,7 @@ export default function ApiKeys() {
   const [notice, setNotice] = useState('')
   const [confirmRemove, setConfirmRemove] = useState<ApiKeyRow | null>(null)
   const [busy, setBusy] = useState(false)
+  const valueRef = useRef<HTMLInputElement>(null)
 
   const load = () => {
     api.getApiKeys().then(setKeys).catch((e: Error) => setError(e.message))
@@ -30,6 +31,17 @@ export default function ApiKeys() {
       load()
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the key.') }
     setBusy(false)
+  }
+
+  // Edit = replace the value, never reveal it: load the key's NAME
+  // into the Add / replace form and focus the value field so a new
+  // value can be pasted and saved. The old value stays encrypted and
+  // is never shown — saving the same name replaces it server-side.
+  const edit = (k: ApiKeyRow) => {
+    setError(''); setNotice('')
+    setName(k.name)
+    setValue('')
+    valueRef.current?.focus()
   }
 
   const remove = async (k: ApiKeyRow) => {
@@ -76,12 +88,14 @@ export default function ApiKeys() {
           <p className="field-hint">Letters, digits, spaces, hyphens and underscores, up to 64 characters. Saving the same name again replaces the value.</p>
           <label>Value</label>
           <input
+            ref={valueRef}
             type="password"
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder="Paste the key — encrypted on save, never shown again"
             autoComplete="off"
           />
+          <p className="field-hint">Editing a saved key loads its name here — paste the new value and save. The old value is never shown.</p>
           <button className="btn mint block" style={{ marginTop: 14 }} onClick={save} disabled={busy}>
             <Save />{busy ? 'Saving…' : 'Save key'}
           </button>
@@ -100,7 +114,8 @@ export default function ApiKeys() {
                   <p className="muted small">Updated {k.updatedAt}{k.updatedBy ? ` by ${k.updatedBy}` : ''}</p>
                 </div>
                 <div className="row-end">
-                  <button className="btn ghost" onClick={() => setConfirmRemove(k)}><Trash2 />Delete</button>
+                  <button className="btn ghost" onClick={() => edit(k)}><Pencil />Edit</button>
+                  <button className="btn ghost" style={{ marginLeft: 8 }} onClick={() => setConfirmRemove(k)}><Trash2 />Delete</button>
                 </div>
               </div>
             ))

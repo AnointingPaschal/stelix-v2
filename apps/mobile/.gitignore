@@ -39,3 +39,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Circle social login — user-supplied native credentials, never commit
+prebuild-sync-src/android/app/google-services.json
+prebuild-sync-src/ios/**/GoogleService-Info.plist
+android/app/google-services.json
+ios/**/GoogleService-Info.plist

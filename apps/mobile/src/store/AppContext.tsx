@@ -34,7 +34,8 @@ import {
   type MaintenanceState,
   type NetworkMode,
 } from '../lib/adminSync';
-import { balanceCacheKey, fetchBalances, instantTokensForChain, loadBalanceCache, loadImportedTokens, migrateImportedTokensForWallet, rowsBelongToChain, saveBalanceCache, type TokenBalance } from '../lib/balances';
+import { balanceCacheKey, defaultRowsForChain, fetchBalances, instantTokensForChain, loadBalanceCache, loadImportedTokens, migrateImportedTokensForWallet, rowsBelongToChain, saveBalanceCache, type TokenBalance } from '../lib/balances';
+import { CIRCLE_ARC_GATE_OFF, CIRCLE_USYC_YIELD_GATE_OFF, type CircleArcGate, type CircleUsycYieldGate } from '../lib/circleTokens';
 import { fetchHistory, filterHistory, type TxRecord } from '../lib/history';
 import { listLocalTxs } from '../lib/localHistory';
 import {
@@ -218,6 +219,15 @@ interface AppState {
   /** Admin History controls from /api/sync (mode, RPC endpoint,
    *  on-device cache). Defaults until the first sync serves them. */
   historySettings: HistorySettings;
+  /** ARC gate for the Circle wallet from /api/sync (admin-controlled,
+   *  default OFF — see lib/circleTokens.ts). The custodial Arc assets
+   *  view lists ARC only when this is on with a valid address. */
+  circleArc: CircleArcGate;
+  /** USYC yield gate for the Circle wallet from /api/sync
+   *  (admin-controlled, default OFF — see lib/circleTokens.ts). The
+   *  Circle screen shows the yield section only when this is on, and
+   *  the section's content is the honest unavailable state. */
+  circleUsycYield: CircleUsycYieldGate;
   /** Vault deployment note for the active chain, or null when deployed. */
   vaultNote: string | null;
   /** Dust/spam transfers hidden by default; toggle reveals them. */
@@ -259,6 +269,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminTokens, setAdminTokens] = useState<AdminTokenEntry[]>([]);
   const [adminTokensSynced, setAdminTokensSynced] = useState(false);
   const [historySettings, setHistorySettings] = useState<HistorySettings>(DEFAULT_HISTORY_SETTINGS);
+  const [circleArc, setCircleArc] = useState<CircleArcGate>(CIRCLE_ARC_GATE_OFF);
+  const [circleUsycYield, setCircleUsycYield] = useState<CircleUsycYieldGate>(CIRCLE_USYC_YIELD_GATE_OFF);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(MAINTENANCE_OFF);
   const [adminLastSyncAt, setAdminLastSyncAt] = useState<number | null>(null);
   const [adminSyncVersion, setAdminSyncVersion] = useState<number | null>(null);
@@ -277,6 +289,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     addressRef.current = address;
   }, [address]);
+  /** Same ref pattern as chainRef/addressRef: setChain (empty deps)
+   *  and the chain-change effect (narrow deps, so an admin sync must
+   *  not re-trigger a full refresh) read the latest registry without
+   *  re-subscribing — the switch paint needs the registry rows for
+   *  the default-rows fallback. */
+  const adminTokensRef = useRef<AdminTokenEntry[]>([]);
+  useEffect(() => {
+    adminTokensRef.current = adminTokens;
+  }, [adminTokens]);
   const adminSyncVersionRef = useRef<number | null>(null);
   const networkModeRef = useRef<NetworkMode>(null);
   const pendingModeRef = useRef<NetworkMode>(null);
@@ -343,6 +364,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // fields already fell back to defaults in the sync parser, so an
     // older payload can never blank the screen.
     setHistorySettings(data.history ?? DEFAULT_HISTORY_SETTINGS);
+    // ARC gate (Circle tokens): missing fields already fell back to
+    // OFF in the sync parser, so an older payload never lists ARC.
+    setCircleArc(data.circleArc ?? CIRCLE_ARC_GATE_OFF);
+    // USYC yield gate (Circle wallet): missing fields already fell
+    // back to OFF in the sync parser, so an older payload never
+    // shows the yield section.
+    setCircleUsycYield(data.circleUsycYield ?? CIRCLE_USYC_YIELD_GATE_OFF);
     void maybeShowUpdate(data.appUpdate);
     // Network mode (admin-controlled testnet/mainnet switch). A flip
     // while a transaction is in progress is DEFERRED — the mode and
@@ -577,7 +605,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // the filter lives in balances.ts, not here.
         hidden: t.hidden,
       }));
-      const res = await fetchBalances(chain.id, chainAddress, imported, registry);
+      const res = await fetchBalances(chain.id, chainAddress, imported, registry, circleArc);
       // Stale-refresh guard: a slow fetch for the previous chain (or
       // wallet) resolving AFTER the user switched must never overwrite
       // the new chain's assets — without this, the old chain's rows
@@ -620,7 +648,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [chainAddress, chain.id, address, adminTokens]);
+  }, [chainAddress, chain.id, address, adminTokens, circleArc]);
 
   const refreshLocks = useCallback(async () => {
     if (!address) return;
@@ -675,10 +703,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshHistory = useCallback(async (forceRefresh = false) => {
     if (!chainAddress) return;
     try {
-      // The log-scan fallback only sees transfers for contracts it is
-      // told about: pass the wallet's own token contracts for this
-      // chain (registry + imported), so a transfer of one of those
-      // tokens is visible even when the main source is unreachable.
+      // The log-scan fallback is wallet-centric (topic-filtered by
+      // the wallet address, any token), so the token list is passed
+      // along for callers that still use it — the scan itself finds
+      // transfers of burned / sold-out / never-imported tokens too.
       const tokenAddresses = tokens
         .filter((t) => t.chainId === chain.id && t.address)
         .map((t) => t.address);
@@ -800,14 +828,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // (The picker path in setChain below already applied these rows
       // synchronously; this is the backstop for unlock / wallet switch
       // / admin-driven chain changes, which do not go through setChain.)
-      // With no cached rows the list is cleared instead of leaving
-      // the previous chain's assets on screen under the new chain
-      // until the refresh resolves — a wrong-chain balance is worse
-      // than a brief empty list.
+      // With no cached rows the known default rows paint instead
+      // (native asset + registry tokens for the chain) — the list is
+      // never empty while the refresh runs, and the live rows replace
+      // these in place. Clearing to [] here showed "No tokens yet"
+      // for the whole fetch on every first visit to a chain.
       const cached = balancesCacheRef.current.get(balanceCacheKey(address, chain.id));
       const instant = instantTokensForChain(cached, chain.id);
       if (instant) setTokens(instant);
-      else setTokens([]);
+      else setTokens(defaultRowsForChain(chain, adminTokensRef.current));
       void refreshAll();
     } else {
       setTokens([]);
@@ -849,13 +878,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!address) return;
     let cancelled = false;
     void (async () => {
-      for (const c of availableChains) {
-        if (cancelled) return;
-        const key = balanceCacheKey(address, c.id);
-        if (balancesCacheRef.current.has(key)) continue;
-        const cached = await loadBalanceCache(address, c.id);
-        if (!cancelled && cached) balancesCacheRef.current.set(key, cached);
-      }
+      // Parallel loads: the old sequential loop awaited one storage
+      // read per chain, so a fast tap after unlock could beat the
+      // loop to a chain whose entry had not been reached yet and
+      // miss the cache it already had on disk.
+      await Promise.all(
+        availableChains.map(async (c) => {
+          const key = balanceCacheKey(address, c.id);
+          if (balancesCacheRef.current.has(key)) return;
+          const cached = await loadBalanceCache(address, c.id);
+          if (!cancelled && cached) balancesCacheRef.current.set(key, cached);
+        }),
+      );
     })();
     return () => {
       cancelled = true;
@@ -869,19 +903,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // The cached rows for the target chain are applied SYNCHRONOUSLY
   // here, in the same tap handler as the chain change — so the first
   // paint after the switch already shows that chain's last-known
-  // assets instead of the previous chain's rows (or an empty list,
-  // when that chain has no cached rows yet) while the live refresh
-  // runs in the background. Applying them in the chain-change effect
+  // assets instead of the previous chain's rows (or the known
+  // default rows, when that chain has no cached rows yet) while the
+  // live refresh runs in the background. Applying them in the chain-change effect
   // instead meant one paint of the old chain's assets, and — worse —
   // the cache-write effect could overwrite the target chain's cache
   // with those stale rows before the effect ran (see the
   // rowsBelongToChain guard there).
+  // With no cached rows the known default rows paint instead
+  // (native asset + registry tokens for the chain — see
+  // defaultRowsForChain): the list is never empty while the refresh
+  // runs, and the live rows replace these in place.
   const setChain = useCallback((c: ChainConfig) => {
     if (!isChainUsable(c)) return;
     const cached = balancesCacheRef.current.get(balanceCacheKey(addressRef.current, c.id));
     const instant = instantTokensForChain(cached, c.id);
     if (instant) setTokens(instant);
-    else setTokens([]);
+    else setTokens(defaultRowsForChain(c, adminTokensRef.current));
     setChainState(c);
   }, []);
   const addLock = useCallback((l: BullLock) => setLocks((prev) => [l, ...prev]), []);
@@ -939,6 +977,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setHistoryError(null);
     setHistoryNotice(null);
     setHistorySettings(DEFAULT_HISTORY_SETTINGS);
+    setCircleArc(CIRCLE_ARC_GATE_OFF);
+    setCircleUsycYield(CIRCLE_USYC_YIELD_GATE_OFF);
   }, []);
 
   const refreshWallets = useCallback(async () => {
@@ -991,7 +1031,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       networkMode, transactionActive, setTransactionActive,
       tokens, locks, history, allHistory, notifications, settings,
       discipline,
-      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, vaultNote, showDust,
+      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, vaultNote, showDust,
       setOnboarded, setUnlocked, setAddress, setChain,
       addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
       setShowDust, refreshBalances, refreshLocks, refreshAll, resetState,
@@ -1002,7 +1042,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
      maintenance, signingBlocked, maintenanceBlocksAppValue, adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,
-     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, vaultNote, showDust,
+     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, vaultNote, showDust,
      setChain, addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
      refreshBalances, refreshLocks, refreshAll, resetState],
   );

@@ -8,8 +8,10 @@ import {
   CCTP_V2_ADDRESSES,
   addressToBytes32,
   applyBridgeFee,
+  bridgeLegKind,
   buildDepositForBurnCalldata,
   buildReceiveMessageCalldata,
+  estimateCctpTimeLabel,
   fetchFastFee,
   getCctpChain,
   isCctpSupported,
@@ -240,5 +242,32 @@ describe('resolveBridgeFee / applyBridgeFee', () => {
   it('splits the burn amount from the fee amount', () => {
     expect(applyBridgeFee(1000000n, 0)).toEqual({ burnAmount: 1000000n, feeAmount: 0n });
     expect(applyBridgeFee(1000000n, 25)).toEqual({ burnAmount: 997500n, feeAmount: 2500n });
+  });
+});
+
+describe('estimateCctpTimeLabel', () => {
+  it('Standard from Arc is seconds; from other chains up to about 20 minutes', () => {
+    expect(estimateCctpTimeLabel('arc-mainnet', 'standard')).toBe('Seconds');
+    expect(estimateCctpTimeLabel('ethereum', 'standard')).toBe('Up to about 20 minutes');
+    expect(estimateCctpTimeLabel('base', 'standard')).toBe('Up to about 20 minutes');
+  });
+
+  it('Fast is seconds from any source', () => {
+    expect(estimateCctpTimeLabel('ethereum', 'fast')).toBe('Seconds');
+    expect(estimateCctpTimeLabel('arc-mainnet', 'fast')).toBe('Seconds');
+  });
+});
+
+describe('bridgeLegKind', () => {
+  it('a tx to the TokenMessenger is the burn (sent) leg', () => {
+    expect(bridgeLegKind({ from: RECIPIENT, to: CCTP_V2_ADDRESSES.tokenMessenger })).toBe('sent');
+  });
+
+  it('a tx from the MessageTransmitter is the mint (received) leg', () => {
+    expect(bridgeLegKind({ from: CCTP_V2_ADDRESSES.messageTransmitter, to: RECIPIENT })).toBe('received');
+  });
+
+  it('anything else is just a bridge record', () => {
+    expect(bridgeLegKind({ from: RECIPIENT, to: USDC_ARC })).toBe('bridge');
   });
 });

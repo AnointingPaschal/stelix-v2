@@ -24,17 +24,19 @@ import { ArrowDownUp, ChevronDown } from 'lucide-react-native';
 import { ethers } from 'ethers';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
-import { fmtNum, fmtUsd } from '../../lib/format';
+import { fmtNum, fmtUsd, shortAddress } from '../../lib/format';
 import { getSignerForChain } from '../../lib/signer';
-import { recordBroadcastTx } from '../../lib/localHistory';
+import { listRecentBridgeTxs, recordBroadcastTx, type LocalTxRecord } from '../../lib/localHistory';
 import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../../lib/activityAlerts';
 import { getChain, getChainDisplayName } from '../../lib/chains';
 import { getProvider, loadImportedTokens, type ImportedToken } from '../../lib/balances';
 import {
   applyBridgeFee,
   approveUsdcIfNeeded,
+  bridgeLegKind,
   burnUsdc,
   estimateBurnGas,
+  estimateCctpTimeLabel,
   estimateMintGas,
   fetchFastFee,
   getUsdcBalance,
@@ -138,6 +140,23 @@ export default function Bridge() {
   const [elapsed, setElapsed] = useState(0);
   const [burnModal, setBurnModal] = useState<SignTxRequest | null>(null);
   const [mintModal, setMintModal] = useState<SignTxRequest | null>(null);
+
+  // Recent bridge transfers, from the local ledger only (type
+  // 'bridge' — the burn leg and the collect leg the app recorded).
+  // Reloaded whenever a flow starts / lands, so a finished bridge
+  // shows up here without leaving the screen. Empty ledger = no
+  // section, never invented rows.
+  const [recentBridges, setRecentBridges] = useState<LocalTxRecord[]>([]);
+  useEffect(() => {
+    if (mode !== 'usdc') return;
+    let cancelled = false;
+    void listRecentBridgeTxs(5).then((rows) => {
+      if (!cancelled) setRecentBridges(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, phase]);
 
   const source: CctpChain | undefined = chains.find((c) => c.id === sourceId);
   const dest: CctpChain | undefined = chains.find((c) => c.id === destId);
@@ -654,27 +673,86 @@ export default function Bridge() {
               )}
             </Card>
 
-            {amt > 0 && receiveHuman !== null ? (
-              <Card style={styles.card}>
-                <QuoteRow label="You send" value={`${fmtNum(amt, 2)} USDC · ${source?.name ?? ''}`} />
-                {bridgeFee.feeBps > 0 ? (
-                  <QuoteRow label="Bridge fee" value={`${(bridgeFee.feeBps / 100).toFixed(2)}%`} />
-                ) : (
-                  <QuoteRow label="Bridge fee" value="None" />
-                )}
-                {speed === 'fast' && fastFeeAmount !== null ? (
-                  <QuoteRow
-                    label="Fast fee"
-                    value={`${fmtNum(Number(ethers.formatUnits(fastFeeAmount, USDC_DECIMALS)), 4)} USDC`}
-                  />
-                ) : null}
-                <QuoteRow label="You receive" value={`${fmtNum(receiveHuman, 2)} USDC · ${dest?.name ?? ''}`} />
+            {/* Route summary — always visible in USDC mode, not only
+                once an amount is typed: from/to chain + token, both
+                amounts, the destination address, estimated time and
+                the fee breakdown. Rows show '—' until the value is
+                known; nothing here is a guess. */}
+            <Card style={styles.card}>
+              <Text style={styles.cardLabel}>Route</Text>
+              <QuoteRow
+                label="From"
+                value={`${source ? getChainDisplayName(source, availableChains) : '—'} · USDC${amt > 0 ? ` · ${fmtNum(amt, 2)}` : ''}`}
+              />
+              <QuoteRow
+                label="To"
+                value={`${dest ? getChainDisplayName(dest, availableChains) : '—'} · USDC${receiveHuman !== null && amt > 0 ? ` · ${fmtNum(receiveHuman, 2)}` : ''}`}
+              />
+              <QuoteRow label="Destination" value={address ? shortAddress(address) : '—'} />
+              <QuoteRow
+                label="Estimated time"
+                value={source ? estimateCctpTimeLabel(source.id, speed) : '—'}
+              />
+              {bridgeFee.feeBps > 0 ? (
+                <QuoteRow label="Bridge fee" value={`${(bridgeFee.feeBps / 100).toFixed(2)}%`} />
+              ) : (
+                <QuoteRow label="Bridge fee" value="None" />
+              )}
+              {speed === 'fast' && fastFeeAmount !== null ? (
                 <QuoteRow
-                  label={`Gas on ${source?.name ?? ''} (est.)`}
-                  value={burnGas !== null ? `${fmtNum(parseFloat(burnGas.feeNative), 6)} ${burnGas.symbol}` : 'Estimated at signing'}
+                  label="Fast fee"
+                  value={`${fmtNum(Number(ethers.formatUnits(fastFeeAmount, USDC_DECIMALS)), 4)} USDC`}
                 />
-                <QuoteRow label={`Gas on ${dest?.name ?? ''}`} value="Paid when you collect" />
-                <QuoteRow label="Value" value={fmtUsd(amt)} />
+              ) : null}
+              <QuoteRow
+                label={`Gas on ${source?.name ?? ''} (est.)`}
+                value={burnGas !== null ? `${fmtNum(parseFloat(burnGas.feeNative), 6)} ${burnGas.symbol}` : 'Estimated at signing'}
+              />
+              <QuoteRow label={`Gas on ${dest?.name ?? ''}`} value="Paid when you collect" />
+              <QuoteRow label="Value" value={amt > 0 ? fmtUsd(amt) : '—'} />
+            </Card>
+
+            {/* Live bridge progress — burn → attestation → collect.
+                Shown once a burn exists or a flow is running; each
+                step shows its live state (done / in progress / not
+                started) with the burn hash and the waiting time. */}
+            {(phase !== 'form' || burnHash) && source && dest ? (
+              <Card style={styles.card}>
+                <Text style={styles.cardLabel}>Bridge progress</Text>
+                <BridgeStep
+                  n={1}
+                  title="Burn USDC"
+                  sub={
+                    burnHash
+                      ? `Burned on ${source.name} · ${shortHash(burnHash)}`
+                      : `Burn ${fmtNum(amt, 2)} USDC on ${source.name}`
+                  }
+                  state={burnHash ? 'done' : 'todo'}
+                />
+                <BridgeStep
+                  n={2}
+                  title="Circle confirmation"
+                  sub={
+                    attestation
+                      ? 'Confirmed by Circle — ready to collect'
+                      : phase === 'waiting'
+                        ? `Waiting for Circle confirmation · ${waitMins > 0 ? `${waitMins}m ` : ''}${waitSecs}s`
+                        : 'Circle confirms the burn'
+                  }
+                  state={attestation ? 'done' : phase === 'waiting' ? 'active' : 'todo'}
+                />
+                <BridgeStep
+                  n={3}
+                  title="Collect USDC"
+                  sub={
+                    phase === 'done'
+                      ? `Received ${fmtNum(receiveHuman ?? 0, 2)} USDC on ${dest.name}`
+                      : phase === 'ready'
+                        ? `Ready to collect on ${dest.name}`
+                        : `Mint ${fmtNum(receiveHuman ?? 0, 2)} USDC on ${dest.name}`
+                  }
+                  state={phase === 'done' ? 'done' : phase === 'ready' ? 'active' : 'todo'}
+                />
               </Card>
             ) : null}
 
@@ -739,6 +817,55 @@ export default function Bridge() {
                 </Text>
                 <View style={styles.spacer} />
                 <Btn label="Done" onPress={() => router.push('/(tabs)')} />
+              </Card>
+            ) : null}
+
+            {/* Recent bridge transfers — recorded history only (the
+                local ledger's 'bridge' records: the burn leg and the
+                collect leg). An empty ledger shows no section at all. */}
+            {recentBridges.length > 0 ? (
+              <Card style={styles.card}>
+                <Text style={styles.cardLabel}>Recent bridge transfers</Text>
+                {recentBridges.map((tx) => {
+                  const leg = bridgeLegKind(tx);
+                  const chainName = getChainDisplayName(getChain(tx.chain), availableChains);
+                  const statusLabel =
+                    tx.status === 'pending'
+                      ? 'Pending'
+                      : tx.status === 'confirmed'
+                        ? 'Confirmed'
+                        : tx.status === 'failed'
+                          ? 'Failed'
+                          : 'Unknown';
+                  return (
+                    <View key={tx.hash} style={styles.recentRow}>
+                      <View style={styles.recentMid}>
+                        <Text style={styles.recentTitle}>
+                          {leg === 'received' ? 'Bridge received' : leg === 'sent' ? 'Bridge sent' : 'Bridge'} ·{' '}
+                          {fmtNum(parseFloat(tx.amount) || 0, 2)} USDC
+                        </Text>
+                        <Text style={styles.recentSub}>
+                          {leg === 'received'
+                            ? `Received on ${chainName}`
+                            : leg === 'sent'
+                              ? `Sent from ${chainName}`
+                              : chainName}
+                          {' · '}
+                          {new Date(tx.timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+                          {' · '}
+                          {statusLabel}
+                        </Text>
+                      </View>
+                      <Text style={styles.recentHash}>{shortHash(tx.hash)}</Text>
+                    </View>
+                  );
+                })}
+                <Btn
+                  label="View all in History"
+                  variant="ghost"
+                  onPress={() => router.push('/(tabs)/history')}
+                  style={{ marginTop: 8 }}
+                />
               </Card>
             ) : null}
           </>
@@ -1517,6 +1644,42 @@ function QuoteRow({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** One step of the CCTP burn → attestation → collect flow. 'done' is
+ *  mint green with a check, 'active' is navy, 'todo' is muted — the
+ *  state comes from the live flow (burn hash / attestation / phase),
+ *  never from a guess. */
+function BridgeStep({
+  n,
+  title,
+  sub,
+  state,
+}: {
+  n: number;
+  title: string;
+  sub: string;
+  state: 'done' | 'active' | 'todo';
+}) {
+  return (
+    <View style={styles.stepRow}>
+      <View
+        style={[
+          styles.stepDot,
+          state === 'done' && styles.stepDotDone,
+          state === 'active' && styles.stepDotActive,
+        ]}
+      >
+        <Text style={[styles.stepDotText, state !== 'todo' && styles.stepDotTextOn]}>
+          {state === 'done' ? '✓' : n}
+        </Text>
+      </View>
+      <View style={styles.stepMid}>
+        <Text style={[styles.stepTitle, state === 'todo' && styles.stepTitleTodo]}>{title}</Text>
+        <Text style={styles.stepSub}>{sub}</Text>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   amountInput: { flex: 1, fontSize: 20, fontWeight: '800', minWidth: 0, textAlign: 'right' },
   amountRow: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 10 },
@@ -1567,10 +1730,41 @@ const styles = StyleSheet.create({
   qLabel: { color: COLORS.textMuted, flexShrink: 0, fontSize: 12, marginRight: 8 },
   qRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
   qValue: { color: COLORS.text, flex: 1, flexShrink: 1, fontSize: 12, fontWeight: '700', textAlign: 'right' },
+  recentHash: { color: COLORS.textMuted, fontSize: 11 },
+  recentMid: { flex: 1, minWidth: 0 },
+  recentRow: {
+    alignItems: 'center',
+    borderBottomColor: COLORS.border,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    paddingVertical: 10,
+  },
+  recentSub: { color: COLORS.textMuted, fontSize: 12, marginTop: 2 },
+  recentTitle: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
   root: { backgroundColor: COLORS.bg, flex: 1 },
   spacer: { flex: 1, minHeight: 24 },
   speedBtn: { flex: 1, minHeight: 36 },
   speedRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  stepDot: {
+    alignItems: 'center',
+    backgroundColor: COLORS.bgMuted,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    borderWidth: 1,
+    height: 22,
+    justifyContent: 'center',
+    width: 22,
+  },
+  stepDotActive: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
+  stepDotDone: { backgroundColor: COLORS.mintDark, borderColor: COLORS.mintDark },
+  stepDotText: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800' },
+  stepDotTextOn: { color: '#fff' },
+  stepMid: { flex: 1, minWidth: 0 },
+  stepRow: { alignItems: 'center', flexDirection: 'row', gap: 10, marginTop: 10 },
+  stepSub: { color: COLORS.textMuted, fontSize: 12, marginTop: 1 },
+  stepTitle: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
+  stepTitleTodo: { color: COLORS.textMuted },
   tokenPrice: { color: COLORS.textMuted, fontSize: 11, marginTop: 8 },
   waitTime: { color: COLORS.text, fontSize: 18, fontWeight: '800', marginTop: 8 },
   waitTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800' },

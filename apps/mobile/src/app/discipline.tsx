@@ -115,7 +115,7 @@ export default function Discipline() {
             title="No locks yet"
             body="Your discipline score grows as you lock funds and hold to plan."
             actionLabel="Open Vault"
-            onAction={() => router.push('/(tabs)/vault')}
+            onAction={() => router.push('/vault')}
           />
         ) : (
           <>

@@ -13,6 +13,12 @@ buildscript {
   dependencies {
     classpath('com.android.tools.build:gradle')
     classpath('com.facebook.react:react-native-gradle-plugin')
+    // Google Services Gradle plugin (Circle social login — Google).
+    // Only APPLIED when google-services.json exists, by the
+    // withCircleSocialLogin config plugin (see app.json); the
+    // classpath alone changes nothing. google-services.json comes
+    // from the user's own Firebase project and is gitignored.
+    classpath('com.google.gms:google-services:4.4.2')
     def kotlinVersion = findProperty('android.kotlinVersion')
     classpath(kotlinVersion ? "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion" : 'org.jetbrains.kotlin:kotlin-gradle-plugin')
   }

@@ -22,11 +22,25 @@
  * is guarded by rowsBelongToChain, and stale refreshes are dropped.
  * Jest here is node-only for pure logic, so the wiring is pinned by
  * source checks following the appshell / keyboard-ux pattern.
+ *
+ * Fix 12 — never a blank list on switch (2026-11-29): fix 11 still
+ * showed "No tokens yet" for the whole live fetch whenever the new
+ * chain had NO cache (first visit, cache lost, or the tap beating
+ * the sequential storage hydrate after unlock) — fetchBalances
+ * awaits imported-token load, stable metadata, discovery, native +
+ * ERC-20 balances and CoinGecko + DexScreener prices in sequence
+ * before returning anything, so the blank list lasted seconds.
+ * setChain and the chain-change effect now paint the known default
+ * rows (native asset + visible registry tokens for the chain, from
+ * data already on the phone) when there is no cache, and the live
+ * refresh replaces them in place. The hydrate loads every chain's
+ * persisted cache in parallel instead of one storage read at a time.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import {
   balanceCacheKey,
+  defaultRowsForChain,
   dropTokensFromBalances,
   dropZeroBalanceDiscoveredRows,
   instantTokensForChain,
@@ -36,8 +50,10 @@ import {
   rowsBelongToChain,
   saveBalanceCache,
   type ImportedToken,
+  type RegistryTokenInput,
   type TokenBalance,
 } from '../balances';
+import { getChain } from '../chains';
 import { kvSet } from '../storage';
 
 const MOBILE = path.resolve(__dirname, '..', '..', '..');
@@ -71,6 +87,10 @@ function row(over: Partial<TokenBalance> & { symbol: string; address: string }):
     isSpam: false,
     ...over,
   };
+}
+
+function registryRow(over: Partial<RegistryTokenInput> & { address: string; symbol: string }): RegistryTokenInput {
+  return { chainId: 'bnb', name: over.symbol, decimals: 18, logoUrl: null, verified: true, sortOrder: 0, ...over };
 }
 
 describe('dropZeroBalanceDiscoveredRows (fix 7 — burned token vanishes)', () => {
@@ -191,12 +211,96 @@ describe('instantTokensForChain (fix 11 — cached rows render before the networ
     expect(instantTokensForChain(cached, 'arc-mainnet')).toBe(cached);
   });
 
-  it('returns null with no cache, an empty cache, or rows from another chain — the caller shows an empty list, never the wrong chain’s rows', () => {
+  it('returns null with no cache, an empty cache, or rows from another chain — the caller then paints the default rows, never the wrong chain’s rows', () => {
     expect(instantTokensForChain(undefined, 'arc-mainnet')).toBeNull();
     expect(instantTokensForChain([], 'arc-mainnet')).toBeNull();
     const bnb = [row({ symbol: 'BNB', address: '', chainId: 'bnb' })];
     expect(instantTokensForChain(bnb, 'arc-mainnet')).toBeNull();
     expect(instantTokensForChain([row({ symbol: 'USDC', address: '' }), bnb[0]], 'arc-mainnet')).toBeNull();
+  });
+});
+
+describe('defaultRowsForChain (fix 12 — known rows paint instantly when there is no cache)', () => {
+  it('paints the native asset first with a zero balance and no price, even with an empty registry — the list is never empty', () => {
+    const rows = defaultRowsForChain(getChain('bnb'), []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      symbol: 'BNB',
+      name: 'BNB',
+      chainId: 'bnb',
+      address: '',
+      decimals: 18,
+      balance: 0,
+      balanceRaw: '0',
+      priceUsd: null,
+      priceSource: 'unavailable',
+      verified: true,
+      isSpam: false,
+    });
+  });
+
+  it('lists the chain’s visible registry tokens after the native row, in the admin’s order, with verified badge and logo carried', () => {
+    const registry = [
+      registryRow({ address: '0x2222222222222222222222222222222222222222', symbol: 'AAA', sortOrder: 5 }),
+      registryRow({
+        address: '0x1111111111111111111111111111111111111111',
+        symbol: 'BBB',
+        sortOrder: 1,
+        logoUrl: 'https://example.com/bbb.png',
+      }),
+    ];
+    const rows = defaultRowsForChain(getChain('bnb'), registry);
+    expect(rows.map((t) => t.symbol)).toEqual(['BNB', 'BBB', 'AAA']);
+    expect(rows[1]).toMatchObject({ address: '0x1111111111111111111111111111111111111111', verified: true, logoUrl: 'https://example.com/bbb.png', sortOrder: 1 });
+  });
+
+  it('pins USDT then USDC after the native row, the same order the live list uses', () => {
+    const registry = [
+      registryRow({ address: USDC_BNB, symbol: 'USDC', decimals: 18, sortOrder: 9 }),
+      registryRow({ address: USDT_BNB, symbol: 'USDT', decimals: 18, sortOrder: 8 }),
+    ];
+    expect(defaultRowsForChain(getChain('bnb'), registry).map((t) => t.symbol)).toEqual(['BNB', 'USDT', 'USDC']);
+  });
+
+  it('excludes hidden registry rows and rows from other chains', () => {
+    const registry = [
+      registryRow({ address: USDT_BNB, symbol: 'USDT' }),
+      registryRow({ address: USDC_BNB, symbol: 'USDC', hidden: true }),
+      registryRow({ address: LIVE_STX, symbol: 'STX', chainId: 'arc-mainnet' }),
+    ];
+    expect(defaultRowsForChain(getChain('bnb'), registry).map((t) => t.symbol)).toEqual(['BNB', 'USDT']);
+  });
+
+  it('marks the native row unverified when the registry explicitly unverifies the native asset', () => {
+    const arc = getChain('arc-mainnet');
+    const usdc = arc.stablecoins?.USDC ?? '';
+    expect(usdc).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    const registry = [registryRow({ address: usdc, symbol: 'USDC', chainId: 'arc-mainnet', verified: false })];
+    const rows = defaultRowsForChain(arc, registry);
+    expect(rows[0].address).toBe('');
+    expect(rows[0].verified).toBe(false);
+  });
+});
+
+describe('switch paint (fix 12 — cached rows win, default rows fill the gap, never blank)', () => {
+  it('paints the cached rows when they exist — the render uses them while the balance/price promises are still pending', () => {
+    const cached = [row({ symbol: 'USDC', address: '', balance: 1.19, balanceRaw: '1190000000000000000', priceUsd: 1 })];
+    const chain = getChain('arc-mainnet');
+    // The paint value is computed synchronously from the cache, with
+    // no await anywhere in the expression — exactly what setChain
+    // and the chain-change effect do before the refresh starts.
+    const painted = instantTokensForChain(cached, chain.id) ?? defaultRowsForChain(chain, []);
+    expect(painted).toBe(cached);
+  });
+
+  it('paints the default rows when there is no cache, and when the cache belongs to another chain — never an empty list', () => {
+    const chain = getChain('bnb');
+    const registry = [registryRow({ address: USDT_BNB, symbol: 'USDT' })];
+    const noCache = instantTokensForChain(undefined, chain.id) ?? defaultRowsForChain(chain, registry);
+    expect(noCache.map((t) => t.symbol)).toEqual(['BNB', 'USDT']);
+    const wrongChain = [row({ symbol: 'USDC', address: '', chainId: 'arc-mainnet' })];
+    const painted = instantTokensForChain(wrongChain, chain.id) ?? defaultRowsForChain(chain, registry);
+    expect(painted.map((t) => t.symbol)).toEqual(['BNB', 'USDT']);
   });
 });
 
@@ -279,16 +383,21 @@ describe('fetchBalances wiring (fix 7)', () => {
 });
 
 describe('AppContext chain-switch wiring (fix 11)', () => {
-  it('setChain applies the target chain’s cached rows synchronously, before changing chain state — and clears the list when there is no cache, instead of leaving the old chain’s rows on screen', () => {
+  it('setChain applies the target chain’s cached rows synchronously, before changing chain state — and paints the known default rows when there is no cache, never an empty list', () => {
     const text = src('src/store/AppContext.tsx');
-    const setChain = text.slice(text.indexOf('const setChain = useCallback'));
+    const start = text.indexOf('const setChain = useCallback');
+    const setChain = text.slice(start, text.indexOf('}, []);', start));
     expect(setChain).toContain('balancesCacheRef.current.get(balanceCacheKey(addressRef.current, c.id))');
     expect(setChain).toContain('instantTokensForChain(cached, c.id)');
     expect(setChain).toContain('if (instant) setTokens(instant);');
-    expect(setChain).toContain('else setTokens([]);');
+    expect(setChain).toContain('else setTokens(defaultRowsForChain(c, adminTokensRef.current));');
     // The cached rows land before the chain state changes, so the
     // first paint after the tap already shows this chain's assets.
     expect(setChain.indexOf('if (instant) setTokens(instant);')).toBeLessThan(setChain.indexOf('setChainState(c);'));
+    // And the paint is synchronous: no await (no network read) sits
+    // between the tap and the chain change — the live refresh runs
+    // after, in the chain-change effect.
+    expect(setChain).not.toContain('await');
   });
 
   it('the cache-write effect persists the fresh list to storage, so the instant cache survives a restart', () => {
@@ -302,11 +411,28 @@ describe('AppContext chain-switch wiring (fix 11)', () => {
     expect(text).toContain('balancesCacheRef.current.set(key, cached)');
   });
 
-  it('the chain-change effect also clears the list when there is no cached entry for the new chain', () => {
+  it('the chain-change effect paints the cached rows (or the known default rows when there is no cache) BEFORE the live refresh starts', () => {
     const text = src('src/store/AppContext.tsx');
-    const effect = text.slice(text.indexOf('const cached = balancesCacheRef.current.get(balanceCacheKey(address, chain.id));'));
+    const start = text.indexOf('const cached = balancesCacheRef.current.get(balanceCacheKey(address, chain.id));');
+    const effect = text.slice(start, text.indexOf('void refreshAll();', start));
     expect(effect).toContain('instantTokensForChain(cached, chain.id)');
-    expect(effect).toContain('else setTokens([]);');
+    expect(effect).toContain('if (instant) setTokens(instant);');
+    expect(effect).toContain('else setTokens(defaultRowsForChain(chain, adminTokensRef.current));');
+    // The paint happens before refreshAll is even kicked off, so the
+    // render uses the cached / default rows while the balance and
+    // price promises are still pending — nothing awaits the fetch.
+    expect(effect).not.toContain('await');
+  });
+
+  it('the store hydrates the in-memory cache from storage in parallel, so a fast tap after unlock cannot beat the loop to a chain', () => {
+    const text = src('src/store/AppContext.tsx');
+    const start = text.indexOf('// Hydrate the instant cache from storage');
+    const hydrate = text.slice(start, text.indexOf('// Second layer behind the picker', start));
+    expect(hydrate).toContain('Promise.all(');
+    expect(hydrate).toContain('loadBalanceCache(address, c.id)');
+    expect(hydrate).toContain('balancesCacheRef.current.set(key, cached)');
+    // The old sequential loop awaited one storage read per chain.
+    expect(hydrate).not.toContain('for (const c of availableChains)');
   });
 
   it('the cache-write effect only caches rows that belong to the current chain', () => {

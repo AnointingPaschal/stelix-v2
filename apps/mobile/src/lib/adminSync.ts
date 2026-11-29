@@ -43,6 +43,7 @@
  */
 import { getAdminApiBase, mergeAdminChains, type AdminChainRow } from './adminChains';
 import { VAULT_DEFAULTS, isChainUsable, type ChainConfig } from './chains';
+import { parseCircleArcGate, parseCircleUsycYieldGate, type CircleArcGate, type CircleUsycYieldGate } from './circleTokens';
 import { kvGet, kvSet } from './storage';
 import type { AppUpdate } from './appUpdate';
 
@@ -166,6 +167,20 @@ export interface AdminSyncData {
    *  published — the wallet shows it as an update prompt when it is
    *  newer than the running version (see lib/appUpdate.ts). */
   appUpdate: AppUpdate | null;
+  /** ARC gate for the Circle wallet (admin-controlled, default OFF):
+   *  ARC is listed in the Circle wallet's default tokens only when
+   *  enabled AND a valid contract address is configured (see
+   *  lib/circleTokens.ts). Served as circleArcEnabled /
+   *  circleArcAddress; a payload from before the admin shipped it
+   *  parses as OFF. */
+  circleArc: CircleArcGate;
+  /** USYC yield gate for the Circle wallet (admin-controlled, default
+   *  OFF — see lib/circleTokens.ts). The yield section appears only
+   *  when enabled; its content is the honest unavailable state (no
+   *  yield figures, no subscribe / redeem flow). Served as
+   *  circleUsycYieldEnabled; a payload from before the admin shipped
+   *  it parses as OFF. */
+  circleUsycYield: CircleUsycYieldGate;
 }
 
 /** Which History sources render. 'local' = the on-device ledger
@@ -397,6 +412,13 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
     networkMode: body.networkMode === 'mainnet' ? 'mainnet' : body.networkMode === 'testnet' ? 'testnet' : null,
     history: parseHistorySettings(body),
     appUpdate: parseAppUpdate(body.appUpdate),
+    // ARC gate (Circle tokens): missing fields parse as OFF, so a
+    // payload from before the admin shipped the control never lists ARC.
+    circleArc: parseCircleArcGate(body),
+    // USYC yield gate (Circle wallet): missing fields parse as OFF,
+    // so a payload from before the admin shipped the control never
+    // shows the yield section.
+    circleUsycYield: parseCircleUsycYieldGate(body),
   };
 }
 

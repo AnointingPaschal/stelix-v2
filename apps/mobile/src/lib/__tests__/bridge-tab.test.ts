@@ -102,16 +102,16 @@ describe('Swap stays reachable without a tab', () => {
     const text = src(TABS_LAYOUT);
     expect(fs.existsSync(path.join(MOBILE, SWAP))).toBe(true);
     expect(text).toContain('name="swap"');
-    expect(text).toContain('href: null');
+    expect(text).toContain('tabBarButton: () => null');
   });
 
   it('Home quick actions still open Swap', () => {
-    expect(src('src/app/(tabs)/index.tsx')).toContain("router.push('/(tabs)/swap')");
+    expect(src('src/app/(tabs)/index.tsx')).toContain("router.push('/swap')");
   });
 
   it('token-detail BUY/SELL still prefills Swap via route params', () => {
     const text = src('src/app/token/[symbol].tsx');
-    expect(text).toContain("pathname: '/(tabs)/swap'");
+    expect(text).toContain("pathname: '/swap'");
     expect(text).toContain("from: 'USDC', to: sym");
     expect(text).toContain("from: sym, to: 'USDC'");
   });
@@ -120,5 +120,46 @@ describe('Swap stays reachable without a tab', () => {
     const text = src(SWAP);
     expect(text).not.toContain('Bridge USDC to another chain');
     expect(text).not.toContain("'/bridge'");
+  });
+});
+
+describe('CCTP bridge screen: advanced USDC view', () => {
+  it('shows a persistent Route summary: from/to chain + token, amounts, destination address, estimated time, fee breakdown', () => {
+    const text = src(BRIDGE);
+    expect(text).toContain('Route');
+    expect(text).toContain('Destination');
+    expect(text).toContain('shortAddress(address)');
+    expect(text).toContain('Estimated time');
+    expect(text).toContain('estimateCctpTimeLabel(source.id, speed)');
+    expect(text).toContain('Bridge fee');
+    expect(text).toContain('Fast fee');
+    expect(text).toContain('Gas on');
+  });
+
+  it('shows a live step-by-step tracker for burn → attestation → collect', () => {
+    const text = src(BRIDGE);
+    expect(text).toContain('Bridge progress');
+    expect(text).toContain('BridgeStep');
+    expect(text).toContain('Burn USDC');
+    expect(text).toContain('Circle confirmation');
+    expect(text).toContain('Collect USDC');
+    expect(text).toContain("state={burnHash ? 'done' : 'todo'}");
+    expect(text).toContain("state={attestation ? 'done' : phase === 'waiting' ? 'active' : 'todo'}");
+  });
+
+  it('lists recent bridge transfers from the recorded local ledger only — never invented rows', () => {
+    const text = src(BRIDGE);
+    expect(text).toContain('Recent bridge transfers');
+    expect(text).toContain('listRecentBridgeTxs(5)');
+    expect(text).toContain('bridgeLegKind(tx)');
+    expect(text).toContain("recentBridges.length > 0");
+    expect(text).toContain("router.push('/(tabs)/history')");
+  });
+
+  it('the LI.FI "Any token" mode is untouched', () => {
+    const text = src(BRIDGE);
+    expect(text).toContain('function NormalBridgeForm()');
+    expect(text).toContain("mode === 'any'");
+    expect(text).toContain('<NormalBridgeForm />');
   });
 });

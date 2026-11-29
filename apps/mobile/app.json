@@ -30,6 +30,9 @@
         }
       ],
       "@circle-fin/w3s-pw-react-native-sdk/plugins/podfile-modifier",
+      "@circle-fin/w3s-pw-react-native-sdk/plugins/apple-signin-entitlements",
+      "@circle-fin/w3s-pw-react-native-sdk/plugins/infoplist-config",
+      "./plugins/withCircleSocialLogin",
       [
         "expo-local-authentication",
         {

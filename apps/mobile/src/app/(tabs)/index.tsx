@@ -207,7 +207,7 @@ export default function Home() {
         </View>
       ) : null}
 
-      <Pressable onPress={() => router.push('/(tabs)/vault')}>
+      <Pressable onPress={() => router.push('/vault')}>
         <Card dark style={styles.portfolio}>
           <View style={styles.portHead}>
             <Text style={styles.portLabel}>Portfolio Balance</Text>
@@ -270,9 +270,9 @@ export default function Home() {
           <View style={styles.actionDiv} />
           <Action icon={<ArrowDownLeft size={20} strokeWidth={2} color="#fff" />} label="Receive" onPress={() => router.push('/receive')} />
           <View style={styles.actionDiv} />
-          <Action icon={<ArrowLeftRight size={20} strokeWidth={2} color="#fff" />} label="Swap" onPress={() => router.push('/(tabs)/swap')} />
+          <Action icon={<ArrowLeftRight size={20} strokeWidth={2} color="#fff" />} label="Swap" onPress={() => router.push('/swap')} />
           <View style={styles.actionDiv} />
-          <Action icon={<History size={20} strokeWidth={2} color="#fff" />} label="History" onPress={() => router.push('/(tabs)/history')} />
+          <Action icon={<History size={20} strokeWidth={2} color="#fff" />} label="History" onPress={() => router.push('/history')} />
           <View style={styles.actionDiv} />
           <Action icon={<Lock size={20} strokeWidth={2} color="#fff" />} label="Discipline" onPress={() => router.push('/discipline')} />
         </View>

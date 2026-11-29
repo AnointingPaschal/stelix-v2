@@ -4,6 +4,7 @@ import { api, type NotificationRow, type PushDeviceRow } from '../lib/api'
 import type { Chain } from '../lib/types'
 import {
   CHAIN_TARGET_CAVEAT,
+  NOTIFICATION_TEMPLATES,
   PUSH_BODY_MAX,
   PUSH_TITLE_MAX,
   countTargetDevices,
@@ -99,6 +100,25 @@ export default function Notifications() {
         onConfirm={() => { void send() }}
         onClose={() => setConfirmSend(false)}
       />
+
+      <div className="card">
+        <SectionTitle icon={<Send />}>Templates</SectionTitle>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Tap one to fill in the title and message below — then edit it however you like before sending.
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {NOTIFICATION_TEMPLATES.map((t) => (
+            <button
+              key={t.id}
+              className="btn ghost"
+              style={{ minHeight: 38 }}
+              onClick={() => { setTitle(t.title); setBody(t.body) }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="card">
         <SectionTitle icon={<Send />}>Compose</SectionTitle>

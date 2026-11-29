@@ -69,6 +69,7 @@ import {
   type CreateLockOnChainParams,
   type LadderStage,
 } from '../../lib/vault';
+import { isCircleLockAvailable } from '../../lib/circleVault';
 import { useCircleWalletOptional } from '../../store/CircleWalletContext';
 import {
   SignTransactionModal,
@@ -584,6 +585,15 @@ export default function TokenDetail() {
     circle?.ready === true &&
     circle.activeWallet !== null &&
     activeChain.id === 'arc-mainnet';
+  // Circle lock availability — the SAME predicate the Circle lock
+  // builder refuses on (lib/circleVault.ts isCircleLockAvailable,
+  // with the merged admin-registered vault address). When the
+  // Circle path would refuse, the lock entry points below are
+  // hidden instead of showing an error. Only the Circle path is
+  // gated: the custodial lock card and its not-deployed note are
+  // unchanged. With the Arc Mainnet vault registered (live sync),
+  // this is true and the Circle lock UI stays.
+  const circleLockUnavailable = useCircleLock && !isCircleLockAvailable(activeChain.id, activeChain.vaultContract);
   // Live fee config and feature flags (same source the wizard used).
   const fees = adminFees.fees;
   const slippageBps = Math.round(fees.defaultSlippagePct * 100);
@@ -875,9 +885,9 @@ export default function TokenDetail() {
    *  quote + execution; this screen only picks the pair. */
   function openSwap(direction: 'buy' | 'sell') {
     if (direction === 'buy') {
-      router.push({ pathname: '/(tabs)/swap', params: { from: 'USDC', to: sym } });
+      router.push({ pathname: '/swap', params: { from: 'USDC', to: sym } });
     } else {
-      router.push({ pathname: '/(tabs)/swap', params: { from: sym, to: 'USDC' } });
+      router.push({ pathname: '/swap', params: { from: sym, to: 'USDC' } });
     }
   }
 
@@ -1094,6 +1104,11 @@ export default function TokenDetail() {
           )}
         </Card>
 
+        {/* Create Discipline — hidden for the Circle wallet when the
+            Circle lock path is unavailable (no vault registered for
+            Arc): the UI is removed instead of showing an error. The
+            custodial card is unchanged. */}
+        {circleLockUnavailable ? null : (
         <Card dark style={styles.disciplineCard}>
           <View style={styles.discHead}>
             <View style={styles.discIcon}>
@@ -1258,7 +1273,7 @@ export default function TokenDetail() {
           ) : null}
           <Btn label="Review & Lock" variant="secondary" onPress={reviewLock} style={styles.reviewBtn} />
           {lockError ? <Text style={styles.lockError}>{lockError}</Text> : null}
-        </Card>
+        </Card>)}
 
         <SectionTitle title="Price Performance" />
             <Card>
@@ -1305,14 +1320,20 @@ export default function TokenDetail() {
             </Card>
 
         <View style={styles.actions}>
+          {/* The 'Lock' action is hidden for the Circle wallet when
+              the Circle lock path is unavailable (same gate as the
+              Create Discipline card). 'View Lock' — an existing
+              lock — always stays. */}
+          {activeLock || !circleLockUnavailable ? (
           <Btn
             label={activeLock ? 'View Lock' : 'Lock'}
             variant="mint"
             onPress={() => (activeLock ? router.push(`/vault/${activeLock.id}`) : reviewLock())}
             style={styles.actionBtn}
           />
+          ) : null}
           <Btn label="Send" onPress={() => router.push('/send')} style={styles.actionBtn} />
-          <Btn label="Swap" variant="ghost" onPress={() => router.push({ pathname: '/(tabs)/swap', params: { from: sym } })} style={styles.actionBtn} />
+          <Btn label="Swap" variant="ghost" onPress={() => router.push({ pathname: '/swap', params: { from: sym } })} style={styles.actionBtn} />
         </View>
         {/* Add Liquidity — only for the registry pool token (STX) on
             Arc Mainnet. The screen resolves the token from the

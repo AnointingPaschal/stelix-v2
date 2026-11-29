@@ -11,27 +11,53 @@
  */
 import {
   CIRCLE_ARC_MAINNET,
+  CIRCLE_AUTH_METHOD_LABELS,
   CIRCLE_BACKEND_NOT_READY_MESSAGE,
   CIRCLE_GATEWAY_MINTER_ARC_MAINNET,
   CIRCLE_GATEWAY_WALLET_ARC_MAINNET,
+  CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
   CIRCLE_USDC_ARC_MAINNET,
+  DEFAULT_CIRCLE_AUTH_METHODS,
+  WORKER_CHALLENGE_TYPE,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
   buildSetPinChallengeRequest,
+  buildSignTypedDataChallengeRequest,
   buildTransferChallengeRequest,
   circleApi,
   CircleApiError,
   clearCircleSdkCache,
+  createCircleSession,
+  createCircleUser,
   decideCircleSupport,
+  deriveCircleLoginUserId,
   getCircleAppId,
   getCircleConfig,
+  getCircleSdkDeviceId,
+  getOrCreateCircleDeviceUserId,
   isCircleConfigured,
+  isCircleLoginMethodError,
+  isCircleScaWallet,
   listCircleWallets,
   loadCircleSdk,
+  newCircleDeviceUserId,
+  newCircleIdempotencyKey,
+  parseCircleAuthMethods,
   parseCircleChallenge,
+  parseCircleDeviceToken,
+  parseCircleLoginResult,
+  parseCircleRefreshedSession,
+  parseCircleUser,
   parseCircleUserSession,
   parseCircleWallets,
+  performSocialLogin,
   probeCircleSupport,
+  refreshCircleLoginSession,
+  requestCircleDeviceToken,
+  selectActiveCircleWallet,
+  verifyCircleOtp,
+  visibleCircleAuthMethods,
+  type CircleSdk,
 } from '../circle';
 
 jest.mock('@circle-fin/w3s-pw-react-native-sdk', () => ({
@@ -39,6 +65,11 @@ jest.mock('@circle-fin/w3s-pw-react-native-sdk', () => ({
     init: jest.fn(async () => undefined),
     execute: jest.fn(),
     setBiometricsPin: jest.fn(),
+    deviceId: 'mock-device-id',
+    getDeviceId: jest.fn(() => 'mock-device-id'),
+    performLogin: jest.fn(),
+    verifyOTP: jest.fn(),
+    performLogout: jest.fn(),
   },
 }));
 
@@ -147,7 +178,16 @@ describe('probeCircleSupport (injected detectors — Expo Go gating never crashe
       isWeb: () => false,
       isExpoGo: async () => false,
       getAppId: async () => 'app-id-123',
-      loadSdk: async () => ({ init, execute: jest.fn(), setBiometricsPin: jest.fn() }),
+      loadSdk: async () => ({
+        init,
+        execute: jest.fn(),
+        setBiometricsPin: jest.fn(),
+        deviceId: 'dev-1',
+        getDeviceId: () => 'dev-1',
+        performLogin: jest.fn(),
+        verifyOTP: jest.fn(),
+        performLogout: jest.fn(),
+      }),
     });
     expect(res.status).toBe('ready');
     expect(init).toHaveBeenCalledWith(
@@ -177,7 +217,16 @@ describe('loadCircleSdk (real dynamic import, restored 2026-11-29)', () => {
   });
 
   it('returns the injected loader SDK and caches it (loader called once)', async () => {
-    const fake = { init: jest.fn(), execute: jest.fn(), setBiometricsPin: jest.fn() };
+    const fake = {
+      init: jest.fn(),
+      execute: jest.fn(),
+      setBiometricsPin: jest.fn(),
+      deviceId: 'dev-1',
+      getDeviceId: () => 'dev-1',
+      performLogin: jest.fn(),
+      verifyOTP: jest.fn(),
+      performLogout: jest.fn(),
+    };
     const loader = jest.fn(async () => ({ WalletSdk: fake }));
     const first = await loadCircleSdk(loader);
     const second = await loadCircleSdk(loader);
@@ -200,12 +249,34 @@ describe('loadCircleSdk (real dynamic import, restored 2026-11-29)', () => {
 });
 
 describe('challenge payload shapes', () => {
-  it('SET_PIN challenge request', () => {
-    expect(buildSetPinChallengeRequest('user-1')).toEqual({ type: 'SET_PIN', userId: 'user-1' });
+  it('SET_PIN challenge request carries the new-wallet account type (SCA)', () => {
+    // PIN setup also creates the first wallet at Circle, so the
+    // initialize challenge must carry the same type as creation —
+    // otherwise the user would end up with an EOA wallet first and
+    // an SCA wallet second.
+    expect(CIRCLE_NEW_WALLET_ACCOUNT_TYPE).toBe('SCA');
+    expect(buildSetPinChallengeRequest('user-1')).toEqual({
+      type: 'SET_PIN',
+      userId: 'user-1',
+      accountType: 'SCA',
+    });
+    expect(buildSetPinChallengeRequest('user-1', 'EOA')).toEqual({
+      type: 'SET_PIN',
+      userId: 'user-1',
+      accountType: 'EOA',
+    });
   });
 
-  it('CREATE_WALLET is EOA on ARC (Arc Mainnet)', () => {
+  it('CREATE_WALLET is SCA on ARC (Arc Mainnet) for new wallets', () => {
     expect(buildCreateWalletChallengeRequest('user-1')).toEqual({
+      type: 'CREATE_WALLET',
+      userId: 'user-1',
+      blockchain: CIRCLE_ARC_MAINNET,
+      accountType: 'SCA',
+    });
+    // The legacy type is only ever sent explicitly — new wallets
+    // never default to it.
+    expect(buildCreateWalletChallengeRequest('user-1', CIRCLE_ARC_MAINNET, 'EOA')).toEqual({
       type: 'CREATE_WALLET',
       userId: 'user-1',
       blockchain: CIRCLE_ARC_MAINNET,
@@ -270,6 +341,57 @@ describe('challenge payload shapes', () => {
     expect(() => buildContractExecutionChallengeRequest({ ...base, contractAddress: 'bad' })).toThrow(/valid contract address/i);
     expect(() => buildContractExecutionChallengeRequest({ ...base, callData: 'not-hex' })).toThrow(/0x hex/i);
   });
+
+  it('SIGN_TYPED_DATA request carries wallet, typed data and memo', () => {
+    const typedData = JSON.stringify({
+      domain: { name: 'GatewayWallet', version: '1' },
+      types: {},
+      primaryType: 'BurnIntent',
+      message: { maxFee: '1' },
+    });
+    const req = buildSignTypedDataChallengeRequest({
+      userId: 'user-1',
+      walletId: 'wallet-1',
+      typedData,
+      memo: 'Send 10 USDC',
+    });
+    expect(req).toEqual({
+      type: 'SIGN_TYPED_DATA',
+      userId: 'user-1',
+      walletId: 'wallet-1',
+      blockchain: CIRCLE_ARC_MAINNET,
+      typedData,
+      memo: 'Send 10 USDC',
+    });
+  });
+
+  it('SIGN_TYPED_DATA rejects bad typed data and a missing wallet', () => {
+    const good = JSON.stringify({
+      domain: { name: 'GatewayWallet', version: '1' },
+      types: {},
+      primaryType: 'BurnIntent',
+      message: {},
+    });
+    expect(() =>
+      buildSignTypedDataChallengeRequest({ userId: 'u', walletId: 'w', typedData: 'not-json' }),
+    ).toThrow(/EIP-712/i);
+    expect(() =>
+      buildSignTypedDataChallengeRequest({ userId: 'u', walletId: 'w', typedData: JSON.stringify({}) }),
+    ).toThrow(/EIP-712/i);
+    expect(() =>
+      buildSignTypedDataChallengeRequest({ userId: 'u', walletId: '', typedData: good }),
+    ).toThrow(/wallet is required/i);
+  });
+
+  it('mobile challenge types map to the Worker camelCase names', () => {
+    expect(WORKER_CHALLENGE_TYPE).toEqual({
+      SET_PIN: 'initialize',
+      CREATE_WALLET: 'createWallet',
+      TRANSFER: 'transfer',
+      CONTRACT_EXECUTION: 'executeContract',
+      SIGN_TYPED_DATA: 'signTypedData',
+    });
+  });
 });
 
 describe('response parsing', () => {
@@ -287,7 +409,33 @@ describe('response parsing', () => {
       type: 'TRANSFER',
     });
     expect(parseCircleChallenge({})).toBeNull();
-    expect(parseCircleChallenge({ challengeId: 'c1', type: 'UNKNOWN_TYPE' })?.type).toBe('CREATE_WALLET');
+    // An unknown type used to silently map to CREATE_WALLET — it now
+    // rejects honestly instead of executing the wrong challenge.
+    expect(parseCircleChallenge({ challengeId: 'c1', type: 'UNKNOWN_TYPE' })).toBeNull();
+  });
+
+  it('parseCircleChallenge normalises the Worker camelCase type names', () => {
+    expect(parseCircleChallenge({ challengeId: 'c1', type: 'signTypedData' })).toEqual({
+      challengeId: 'c1',
+      type: 'SIGN_TYPED_DATA',
+    });
+    expect(parseCircleChallenge({ challengeId: 'c1', type: 'executeContract' })).toEqual({
+      challengeId: 'c1',
+      type: 'CONTRACT_EXECUTION',
+    });
+    expect(parseCircleChallenge({ challengeId: 'c1', type: 'initialize' })).toEqual({
+      challengeId: 'c1',
+      type: 'SET_PIN',
+    });
+  });
+
+  it('parseCircleUser accepts the users mapping, rejects partial ones', () => {
+    expect(parseCircleUser({ userId: 'u1', circleUserId: 'c-uuid' })).toEqual({
+      userId: 'u1',
+      circleUserId: 'c-uuid',
+    });
+    expect(parseCircleUser({ userId: 'u1' })).toBeNull();
+    expect(parseCircleUser(null)).toBeNull();
   });
 
   it('parseCircleWallets returns only well-formed wallets, never fakes one', () => {
@@ -302,6 +450,40 @@ describe('response parsing', () => {
     ).toEqual([
       { id: 'w1', address: '0xabc', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' },
     ]);
+  });
+
+  it('parseCircleWallets keeps SCA, normalises anything else to EOA', () => {
+    // A wallet is only treated as SCA when Circle says so — a
+    // missing or unknown value (old backend) is the legacy type.
+    expect(
+      parseCircleWallets([
+        { id: 'w1', address: '0xabc', blockchain: 'ARC', state: 'LIVE', accountType: 'SCA' },
+        { id: 'w2', address: '0xdef', blockchain: 'ARC', state: 'LIVE' },
+        { id: 'w3', address: '0x123', blockchain: 'ARC', state: 'LIVE', accountType: 'weird' },
+      ]),
+    ).toEqual([
+      { id: 'w1', address: '0xabc', blockchain: 'ARC', state: 'LIVE', accountType: 'SCA' },
+      { id: 'w2', address: '0xdef', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' },
+      { id: 'w3', address: '0x123', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' },
+    ]);
+    expect(isCircleScaWallet({ accountType: 'SCA' })).toBe(true);
+    expect(isCircleScaWallet({ accountType: 'EOA' })).toBe(false);
+    expect(isCircleScaWallet(null)).toBe(false);
+  });
+
+  it('selectActiveCircleWallet handles SCA and EOA side by side', () => {
+    const eoa = { id: 'eoa', address: '0xeoa', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' as const };
+    const sca = { id: 'sca', address: '0xsca', blockchain: 'ARC', state: 'LIVE', accountType: 'SCA' as const };
+    const otherChain = { id: 'oc', address: '0xoc', blockchain: 'ETH', state: 'LIVE', accountType: 'SCA' as const };
+    // SCA preferred when both exist (either order in the list).
+    expect(selectActiveCircleWallet([eoa, sca])).toBe(sca);
+    expect(selectActiveCircleWallet([sca, eoa])).toBe(sca);
+    // A lone legacy EOA wallet keeps working — no SCA required.
+    expect(selectActiveCircleWallet([eoa])).toBe(eoa);
+    expect(selectActiveCircleWallet([otherChain, eoa])).toBe(eoa);
+    // Any Arc wallet beats a non-Arc one; empty list is null.
+    expect(selectActiveCircleWallet([otherChain])).toBe(otherChain);
+    expect(selectActiveCircleWallet([])).toBeNull();
   });
 });
 
@@ -362,7 +544,7 @@ describe('circleApi (admin Worker client)', () => {
   });
 });
 
-describe('Circle Gateway addresses (verified, not wired — 2026-11-29)', () => {
+describe('Circle Gateway addresses (verified, wired 2026-11-29 — see lib/gateway.ts)', () => {
   it('Arc Mainnet Gateway + USDC addresses are well-formed 0x addresses', () => {
     for (const addr of [
       CIRCLE_GATEWAY_WALLET_ARC_MAINNET,
@@ -374,5 +556,352 @@ describe('Circle Gateway addresses (verified, not wired — 2026-11-29)', () => 
     expect(CIRCLE_USDC_ARC_MAINNET).toBe('0x3600000000000000000000000000000000000000');
     expect(CIRCLE_GATEWAY_WALLET_ARC_MAINNET).toBe('0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE');
     expect(CIRCLE_GATEWAY_MINTER_ARC_MAINNET).toBe('0x2222222d7164433c4C09B0b0D809a9b52C04C205');
+  });
+});
+
+describe('device user id + session (fixed 2026-11-29 — see CIRCLE.md)', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  it('newCircleDeviceUserId is a UUID v4', () => {
+    expect(newCircleDeviceUserId()).toMatch(UUID_RE);
+    expect(newCircleDeviceUserId()).not.toBe(newCircleDeviceUserId());
+  });
+
+  it('getOrCreateCircleDeviceUserId is stable across calls (same device, same id)', async () => {
+    const first = await getOrCreateCircleDeviceUserId();
+    expect(first).toMatch(UUID_RE);
+    expect(await getOrCreateCircleDeviceUserId()).toBe(first);
+  });
+
+  it('createCircleUser posts the device userId and returns the mapping only — no session', async () => {
+    const seen: { url: string; body: unknown }[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) });
+      return new Response(JSON.stringify({ ok: true, userId: 'dev-uuid-1', circleUserId: 'circle-uuid-1' }), { status: 201 });
+    });
+    const rec = await createCircleUser('dev-uuid-1');
+    expect(rec).toEqual({ userId: 'dev-uuid-1', circleUserId: 'circle-uuid-1' });
+    expect(seen[0].url).toContain('/api/circle/users');
+    expect(seen[0].body).toEqual({ userId: 'dev-uuid-1' });
+  });
+
+  it('createCircleSession posts to /api/circle/session and stamps issuedAt', async () => {
+    global.fetch = jest.fn(async () => new Response(
+      JSON.stringify({ userId: 'dev-uuid-1', userToken: 'tok', encryptionKey: 'key' }),
+      { status: 200 },
+    ));
+    const before = Date.now();
+    const session = await createCircleSession('dev-uuid-1');
+    expect(session.userId).toBe('dev-uuid-1');
+    expect(session.userToken).toBe('tok');
+    expect(session.encryptionKey).toBe('key');
+    expect(session.issuedAt).toBeGreaterThanOrEqual(before);
+    expect(session.issuedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('createCircleSession rejects a body without the session secrets', async () => {
+    global.fetch = jest.fn(async () => new Response(
+      JSON.stringify({ userId: 'dev-uuid-1', circleUserId: 'circle-uuid-1' }),
+      { status: 200 },
+    ));
+    await expect(createCircleSession('dev-uuid-1')).rejects.toThrow(/did not respond as expected/i);
+  });
+});
+
+describe('social / email sign-in — auth-method config gating (Item 3)', () => {
+  it('defaults to PIN-only — a social / email button is never shown on a guess', () => {
+    expect(DEFAULT_CIRCLE_AUTH_METHODS).toEqual({
+      pin: true,
+      google: false,
+      apple: false,
+      facebook: false,
+      emailOtp: false,
+    });
+    expect(visibleCircleAuthMethods(DEFAULT_CIRCLE_AUTH_METHODS, [])).toEqual(['pin']);
+  });
+
+  it('parseCircleAuthMethods accepts a full flags object, rejects a malformed one', () => {
+    expect(
+      parseCircleAuthMethods({ pin: true, google: true, apple: false, facebook: false, emailOtp: true }),
+    ).toEqual({ pin: true, google: true, apple: false, facebook: false, emailOtp: true });
+    expect(parseCircleAuthMethods({ pin: true, google: 'yes', apple: false, facebook: false, emailOtp: false })).toBeNull();
+    expect(parseCircleAuthMethods({ pin: true })).toBeNull();
+    expect(parseCircleAuthMethods(null)).toBeNull();
+  });
+
+  it('visible methods render in order (PIN first) minus hidden ones', () => {
+    const methods = { pin: true, google: true, apple: true, facebook: false, emailOtp: true };
+    expect(visibleCircleAuthMethods(methods, [])).toEqual(['pin', 'google', 'apple', 'emailOtp']);
+    expect(visibleCircleAuthMethods(methods, ['google'])).toEqual(['pin', 'apple', 'emailOtp']);
+    expect(visibleCircleAuthMethods(methods, ['pin', 'google', 'apple', 'emailOtp'])).toEqual([]);
+  });
+
+  it('labels exist for every method', () => {
+    expect(CIRCLE_AUTH_METHOD_LABELS).toEqual({
+      pin: 'PIN',
+      google: 'Google',
+      apple: 'Apple',
+      facebook: 'Facebook',
+      emailOtp: 'Email',
+    });
+  });
+
+  it('getCircleConfig parses authMethods, and falls back when an old backend omits them', async () => {
+    global.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            configured: true,
+            authMethods: { pin: true, google: true, apple: false, facebook: false, emailOtp: true },
+          }),
+          { status: 200 },
+        ),
+    );
+    const cfg = await getCircleConfig();
+    expect(cfg?.authMethods).toEqual({ pin: true, google: true, apple: false, facebook: false, emailOtp: true });
+    global.fetch = jest.fn(async () => new Response(JSON.stringify({ configured: true }), { status: 200 }));
+    expect((await getCircleConfig())?.authMethods).toBeUndefined();
+  });
+});
+
+describe('social / email sign-in — login results + identity (Item 3)', () => {
+  const fullLogin = {
+    userToken: 'login-token',
+    encryptionKey: 'login-key',
+    refreshToken: 'login-refresh',
+    oauthInfo: {
+      provider: 'Google',
+      socialUserUUID: 'social-uuid-1',
+      socialUserInfo: { name: 'Test User', email: 'Test@Example.com' },
+    },
+  };
+
+  it('parseCircleLoginResult flattens the SDK LoginResult', () => {
+    expect(parseCircleLoginResult(fullLogin)).toEqual({
+      userToken: 'login-token',
+      encryptionKey: 'login-key',
+      refreshToken: 'login-refresh',
+      provider: 'Google',
+      socialUserUUID: 'social-uuid-1',
+      email: 'Test@Example.com',
+      name: 'Test User',
+    });
+  });
+
+  it('parseCircleLoginResult rejects a result without the session secrets', () => {
+    expect(parseCircleLoginResult({ userToken: 'tok' })).toBeNull();
+    expect(parseCircleLoginResult({ oauthInfo: { provider: 'Google' } })).toBeNull();
+    expect(parseCircleLoginResult(null)).toBeNull();
+  });
+
+  it('deriveCircleLoginUserId keys social users by provider + UUID, email users by address', () => {
+    expect(deriveCircleLoginUserId({ provider: 'Google', socialUserUUID: 'social-uuid-1' })).toBe(
+      'social:Google:social-uuid-1',
+    );
+    expect(deriveCircleLoginUserId({ email: 'Test@Example.com' })).toBe('email:test@example.com');
+    // A social result wins over the email inside it — the provider
+    // identity is the stable key for that user.
+    expect(
+      deriveCircleLoginUserId({ provider: 'Apple', socialUserUUID: 'uuid-9', email: 'a@b.co' }),
+    ).toBe('social:Apple:uuid-9');
+    expect(deriveCircleLoginUserId({})).toBeNull();
+    expect(deriveCircleLoginUserId({ provider: 'Google' })).toBeNull();
+  });
+
+  it('155720 / 155721 mean "method not set up" (string or numeric code); other errors do not', () => {
+    expect(isCircleLoginMethodError({ code: '155720', message: 'social login failed' })).toBe(true);
+    expect(isCircleLoginMethodError({ code: 155721, message: 'login info missing' })).toBe(true);
+    expect(isCircleLoginMethodError({ code: '155106', message: 'user already exists' })).toBe(false);
+    expect(isCircleLoginMethodError({ message: 'no code' })).toBe(false);
+    expect(isCircleLoginMethodError(new Error('boom'))).toBe(false);
+    expect(isCircleLoginMethodError(null)).toBe(false);
+  });
+
+  it('getCircleSdkDeviceId prefers getDeviceId(), falls back to the property, empty when neither', () => {
+    const base = {
+      init: jest.fn(),
+      execute: jest.fn(),
+      setBiometricsPin: jest.fn(),
+      performLogin: jest.fn(),
+      verifyOTP: jest.fn(),
+      performLogout: jest.fn(),
+    } as unknown as CircleSdk;
+    expect(getCircleSdkDeviceId({ ...base, deviceId: 'prop-id', getDeviceId: () => 'fn-id' })).toBe('fn-id');
+    expect(getCircleSdkDeviceId({ ...base, deviceId: 'prop-id', getDeviceId: () => '' })).toBe('prop-id');
+    expect(getCircleSdkDeviceId({ ...base, deviceId: '', getDeviceId: () => '' })).toBe('');
+  });
+
+  it('newCircleIdempotencyKey is a UUID v4', () => {
+    expect(newCircleIdempotencyKey()).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+});
+
+describe('social / email sign-in — SDK login wrappers (Item 3)', () => {
+  function fakeSdk(impl: {
+    performLogin?: (provider: string, dt: string, dek: string, ok: (r: unknown) => void, err: (e: unknown) => void) => void;
+    verifyOTP?: (otp: string, dt: string, dek: string, ok: (r: unknown) => void, err: (e: unknown) => void) => void;
+  }): CircleSdk {
+    return {
+      init: jest.fn(),
+      execute: jest.fn(),
+      setBiometricsPin: jest.fn(),
+      deviceId: 'dev-1',
+      getDeviceId: () => 'dev-1',
+      performLogin: jest.fn(impl.performLogin ?? (() => undefined)),
+      verifyOTP: jest.fn(impl.verifyOTP ?? (() => undefined)),
+      performLogout: jest.fn(),
+    } as unknown as CircleSdk;
+  }
+
+  const loginResult = {
+    userToken: 'login-token',
+    encryptionKey: 'login-key',
+    refreshToken: 'login-refresh',
+    oauthInfo: { provider: 'Google', socialUserUUID: 'uuid-1', socialUserInfo: { email: 'u@example.com' } },
+  };
+
+  it('performSocialLogin resolves the parsed login result (callback style, not a promise)', async () => {
+    const sdk = fakeSdk({
+      performLogin: (_p, dt, dek, ok) => {
+        expect(dt).toBe('device-token');
+        expect(dek).toBe('device-key');
+        ok(loginResult);
+      },
+    });
+    await expect(performSocialLogin(sdk, 'Google', 'device-token', 'device-key')).resolves.toEqual({
+      userToken: 'login-token',
+      encryptionKey: 'login-key',
+      refreshToken: 'login-refresh',
+      provider: 'Google',
+      socialUserUUID: 'uuid-1',
+      email: 'u@example.com',
+    });
+    expect((sdk.performLogin as jest.Mock).mock.calls[0][0]).toBe('Google');
+  });
+
+  it('performSocialLogin rejects with the SDK error — code preserved for the 155720 hide', async () => {
+    const sdk = fakeSdk({
+      performLogin: (_p, _dt, _dek, _ok, err) => err({ code: '155720', message: 'social login failed' }),
+    });
+    const caught = await performSocialLogin(sdk, 'Facebook', 'dt', 'dk').catch((e) => e);
+    expect(isCircleLoginMethodError(caught)).toBe(true);
+  });
+
+  it('verifyCircleOtp passes the typed code through (explicit-code path — the SDK does not prompt)', async () => {
+    const sdk = fakeSdk({
+      verifyOTP: (otp, _dt, _dek, ok) => {
+        expect(otp).toBe('123456');
+        ok({ userToken: 'otp-token', encryptionKey: 'otp-key', refreshToken: 'otp-refresh' });
+      },
+    });
+    await expect(verifyCircleOtp(sdk, '123456', 'device-token', 'device-key')).resolves.toEqual({
+      userToken: 'otp-token',
+      encryptionKey: 'otp-key',
+      refreshToken: 'otp-refresh',
+    });
+  });
+
+  it('verifyCircleOtp rejects a wrong code with the SDK error', async () => {
+    const sdk = fakeSdk({
+      verifyOTP: (_otp, _dt, _dek, _ok, err) => err({ code: '155106', message: 'invalid OTP' }),
+    });
+    await expect(verifyCircleOtp(sdk, '000000', 'dt', 'dk')).rejects.toThrow(/invalid OTP/);
+  });
+});
+
+describe('social / email sign-in — device-token + refresh endpoints (Item 3)', () => {
+  it('parseCircleDeviceToken accepts the { data } envelope and the flat shape', () => {
+    const pair = { deviceToken: 'dt', deviceEncryptionKey: 'dek' };
+    expect(parseCircleDeviceToken({ data: pair })).toEqual(pair);
+    expect(parseCircleDeviceToken(pair)).toEqual(pair);
+    expect(parseCircleDeviceToken({ data: { deviceToken: 'dt' } })).toBeNull();
+    expect(parseCircleDeviceToken(null)).toBeNull();
+  });
+
+  it('requestCircleDeviceToken posts social to the social route with deviceId + idempotencyKey', async () => {
+    const seen: { url: string; body: unknown }[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) });
+      return new Response(JSON.stringify({ data: { deviceToken: 'dt', deviceEncryptionKey: 'dek' } }), { status: 200 });
+    });
+    await expect(requestCircleDeviceToken({ kind: 'social', deviceId: 'dev-1' })).resolves.toEqual({
+      deviceToken: 'dt',
+      deviceEncryptionKey: 'dek',
+    });
+    expect(seen[0].url).toContain('/api/circle/device-token/social');
+    expect(seen[0].body).toMatchObject({ deviceId: 'dev-1' });
+    expect((seen[0].body as { idempotencyKey: string }).idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[0].body).not.toHaveProperty('email');
+  });
+
+  it('requestCircleDeviceToken posts email to the email route and lowercases the address', async () => {
+    const seen: { url: string; body: unknown }[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) });
+      return new Response(JSON.stringify({ data: { deviceToken: 'dt', deviceEncryptionKey: 'dek' } }), { status: 200 });
+    });
+    await requestCircleDeviceToken({ kind: 'email', deviceId: 'dev-1', email: 'Test@Example.com' });
+    expect(seen[0].url).toContain('/api/circle/device-token/email');
+    expect(seen[0].body).toMatchObject({ deviceId: 'dev-1', email: 'test@example.com' });
+  });
+
+  it('requestCircleDeviceToken refuses a bad email before any fetch', async () => {
+    const fetchMock = jest.fn(async () => new Response('{}', { status: 200 }));
+    global.fetch = fetchMock;
+    await expect(requestCircleDeviceToken({ kind: 'email', deviceId: 'dev-1', email: 'not-an-email' })).rejects.toThrow(
+      /valid email/i,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('parseCircleRefreshedSession accepts a rotated refreshToken and keeps its absence', () => {
+    expect(parseCircleRefreshedSession({ userToken: 't', encryptionKey: 'k', refreshToken: 'r2' })).toEqual({
+      userToken: 't',
+      encryptionKey: 'k',
+      refreshToken: 'r2',
+    });
+    expect(parseCircleRefreshedSession({ userToken: 't', encryptionKey: 'k' })).toEqual({
+      userToken: 't',
+      encryptionKey: 'k',
+    });
+    expect(parseCircleRefreshedSession({ userToken: 't' })).toBeNull();
+  });
+
+  it('refreshCircleLoginSession posts userToken + refreshToken and returns the new session', async () => {
+    const seen: { url: string; body: unknown }[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) });
+      return new Response(
+        JSON.stringify({ userToken: 'new-token', encryptionKey: 'new-key', refreshToken: 'new-refresh' }),
+        { status: 200 },
+      );
+    });
+    await expect(
+      refreshCircleLoginSession({ userToken: 'old-token', refreshToken: 'old-refresh', deviceId: 'dev-1' }),
+    ).resolves.toEqual({ userToken: 'new-token', encryptionKey: 'new-key', refreshToken: 'new-refresh' });
+    expect(seen[0].url).toContain('/api/circle/session/refresh');
+    expect(seen[0].body).toEqual({ userToken: 'old-token', refreshToken: 'old-refresh', deviceId: 'dev-1' });
+  });
+
+  it('refreshCircleLoginSession refuses without a refresh token', async () => {
+    await expect(refreshCircleLoginSession({ userToken: 't', refreshToken: '' })).rejects.toThrow(/sign-in expired/i);
+  });
+
+  it('listCircleWallets sends the login userToken in a header (token path — no userId)', async () => {
+    const seen: { url: string; headers: unknown }[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), headers: init?.headers });
+      return new Response(
+        JSON.stringify([{ id: 'w1', address: '0xabc', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' }]),
+        { status: 200 },
+      );
+    });
+    await expect(listCircleWallets(undefined, { userToken: 'login-token' })).resolves.toEqual([
+      { id: 'w1', address: '0xabc', blockchain: 'ARC', state: 'LIVE', accountType: 'EOA' },
+    ]);
+    expect(seen[0].url).not.toContain('userId=');
+    expect(seen[0].headers).toMatchObject({ 'X-Circle-User-Token': 'login-token' });
   });
 });

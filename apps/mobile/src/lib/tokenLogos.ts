@@ -57,6 +57,15 @@ const FETCH_TIMEOUT_MS = 8000;
 /** Trust Wallet asset-repo folder per Stelix chain id. */
 export const TRUSTWALLET_CHAIN_FOLDER: Record<string, string> = {
   arc: 'arc',
+  // Arc Mainnet maps to the same Trust Wallet folder: the native gas
+  // asset on Arc is USDC, so without this entry the native-logo path
+  // fell through to the CoinGecko 'usd-coin' image and every chain
+  // row showed the blue USDC "$" logo instead of the Arc network
+  // logo (navy circle, white A — verified live 2026-11-29 from
+  // raw.githubusercontent.com/trustwallet/assets, blockchains/arc).
+  // The USDC *token* is unaffected: it resolves by its contract
+  // address, not through this folder.
+  'arc-mainnet': 'arc',
   bnb: 'smartchain',
   base: 'base',
   ethereum: 'ethereum',

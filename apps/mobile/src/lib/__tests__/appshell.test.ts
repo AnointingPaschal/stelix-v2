@@ -139,7 +139,7 @@ describe('AppShell wrapping', () => {
     expect(text).toContain('tradeBar');
     expect(text).toContain('BUY');
     expect(text).toContain('SELL');
-    expect(text).toContain("pathname: '/(tabs)/swap'");
+    expect(text).toContain("pathname: '/swap'");
     expect(text).toContain("from: 'USDC', to: sym");
     expect(text).toContain("from: sym, to: 'USDC'");
   });
@@ -186,5 +186,29 @@ describe('text removal in AppShell files', () => {
     expect(src('src/app/(tabs)/vault.tsx')).toContain('No locks yet');
     expect(src('src/app/send.tsx')).toContain('Nothing to send yet');
     expect(src('src/app/token/[symbol].tsx')).toContain('Token not found');
+  });
+});
+
+describe('Wallets sheet: Circle row only when a Circle wallet exists', () => {
+  it('the Circle row is gated on the wallet itself, not on the provider being mounted', () => {
+    const text = src(SHELL);
+    expect(text).toMatch(/const hasCircleWallet = circle\?\.activeWallet != null/);
+    expect(text).toMatch(/\{hasCircleWallet \? \(/);
+    expect(text).not.toMatch(/\{circle \? \(\n\s+<Pressable/);
+  });
+
+  it('the "Arc only, no seed phrase" footer line is hidden with the row', () => {
+    const text = src(SHELL);
+    expect(text).toMatch(
+      /\{hasCircleWallet \? \(\n\s+<Text style=\{styles\.sheetHint\}>The Circle wallet is Arc only and has no seed phrase\.<\/Text>/,
+    );
+  });
+
+  it('when a Circle wallet exists the row is unchanged: Arc logo, address, chevron, /circle route', () => {
+    const text = src(SHELL);
+    expect(text).toContain('Circle wallet');
+    expect(text).toContain("router.push('/circle')");
+    expect(text).toContain('chainId="arc-mainnet"');
+    expect(text).toContain('ChevronRight');
   });
 });

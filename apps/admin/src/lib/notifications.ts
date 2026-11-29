@@ -17,6 +17,69 @@ export const PUSH_BODY_MAX = 500
 
 export type NotificationTargetType = 'all' | 'wallet' | 'chain'
 
+/** Built-in compose templates (Notifications page). Tapping one fills
+ *  the Title + Message fields — the target picker and the Review &
+ *  send confirm are unchanged, and the text stays editable before
+ *  sending. Short and plain, in the admin's own voice. Every title is
+ *  within the 100-character max and every body within the 500 max. */
+export interface NotificationTemplate {
+  id: string
+  label: string
+  title: string
+  body: string
+}
+
+export const NOTIFICATION_TEMPLATES: NotificationTemplate[] = [
+  {
+    id: 'new-update',
+    label: 'New update available',
+    title: 'A new Stelix update is here',
+    body: 'Update Stelix to the latest version for the newest fixes and improvements.',
+  },
+  {
+    id: 'lock-target',
+    label: 'Your lock hit its target',
+    title: 'Your lock hit its target',
+    body: 'Your locked token reached its price target. Open Stelix to see what happened next.',
+  },
+  {
+    id: 'lock-matured',
+    label: 'Your lock matured',
+    title: 'Your lock matured',
+    body: 'Your lock has reached its end date. Your tokens are ready — open Stelix to unlock them.',
+  },
+  {
+    id: 'price-alert',
+    label: 'Price alert',
+    title: 'Price alert',
+    body: 'One of your tokens moved sharply. Open Stelix to check the price.',
+  },
+  {
+    id: 'welcome',
+    label: 'Welcome to Stelix',
+    title: 'Welcome to Stelix',
+    body: 'Welcome to Stelix — lock your tokens, set a target, and let Stelix watch the market for you.',
+  },
+  {
+    id: 'maintenance',
+    label: 'Maintenance notice',
+    title: 'Stelix is down for maintenance',
+    body: 'Stelix is briefly down for maintenance. We will be back shortly — your locks are safe.',
+  },
+  {
+    id: 'token-sale',
+    label: 'Token sale is live',
+    title: 'A new token sale is live',
+    body: 'A new token sale is live on Stelix. Open the app to take a look before it ends.',
+  },
+  {
+    id: 'test',
+    label: 'Test notification',
+    title: 'Test notification',
+    body: 'This is a test notification from Stelix. If you can read this, push notifications are working.',
+  },
+]
+
 /** The fields countTargetDevices needs from a device row. */
 export interface PushDeviceLike {
   id: number

@@ -8,6 +8,7 @@ import {
   CIRCLE_VAULT_ARC_ONLY_MESSAGE,
   CIRCLE_VAULT_NOT_DEPLOYED_MESSAGE,
   circleVaultRefusal,
+  isCircleLockAvailable,
 } from '../circleVault';
 import { STELIX_VAULT_ABI, ERC20_APPROVE_ABI } from '../vault';
 import type { CreateLockOnChainParams } from '../vault';
@@ -124,5 +125,28 @@ describe('circleVaultRefusal', () => {
 
   it('returns null (no refusal) when a vault is registered', () => {
     expect(circleVaultRefusal('arc-mainnet', VAULT)).toBeNull();
+  });
+});
+
+describe('isCircleLockAvailable', () => {
+  it('is true on Arc Mainnet when a vault is registered', () => {
+    expect(isCircleLockAvailable('arc-mainnet', VAULT)).toBe(true);
+  });
+
+  it('is false on Arc Mainnet when no vault is registered', () => {
+    expect(isCircleLockAvailable('arc-mainnet', null)).toBe(false);
+  });
+
+  it('is false on a non-Arc chain even with a vault address', () => {
+    expect(isCircleLockAvailable('bnb', VAULT)).toBe(false);
+  });
+
+  it('agrees with the builder: available exactly when the builder would not refuse', () => {
+    expect(isCircleLockAvailable('arc-mainnet', VAULT)).toBe(
+      circleVaultRefusal('arc-mainnet', VAULT) === null,
+    );
+    expect(isCircleLockAvailable('arc-mainnet', null)).toBe(
+      circleVaultRefusal('arc-mainnet', null) === null,
+    );
   });
 });

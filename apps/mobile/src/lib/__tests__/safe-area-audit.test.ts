@@ -174,7 +174,8 @@ describe('safe-area audit: route inventory (no orphan / launchpad screens)', () 
       .filter((t) => {
       if (t === '/(tabs)') return false; // group root = tabs index
       if (t.startsWith('/(tabs)/')) return !(routeFiles.has(t.replace('/(tabs)', '(tabs)')) || routeFiles.has(t));
-      return !routeFiles.has(t);
+      // Group-free path to a tab screen, e.g. '/vault' -> '(tabs)/vault'.
+      return !routeFiles.has(t) && !routeFiles.has(`/(tabs)${t}`);
     });
     expect(missing).toEqual([]);
     expect(targets.size).toBeGreaterThan(0);

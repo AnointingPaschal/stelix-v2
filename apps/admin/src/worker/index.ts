@@ -33,18 +33,35 @@
 //
 // CIRCLE (User-Controlled Wallets, Arc only, EOA first): the Worker is a
 // proxy for api.circle.com under /v1/w3s/. POST /api/circle/users creates
-// the Circle user, POST /api/circle/challenges creates a challenge the
-// mobile SDK executes (sdk.execute(challengeId), user approves with PIN),
-// GET /api/circle/wallets lists a user's wallets, GET
-// /api/circle/transactions/:id reads transaction status, GET
+// the Circle user, POST /api/circle/session mints a fresh 60-minute
+// userToken + encryptionKey for that user, POST /api/circle/challenges
+// creates a challenge the mobile SDK executes (sdk.execute(challengeId),
+// user approves with PIN), GET /api/circle/wallets lists a user's wallets,
+// GET /api/circle/transactions/:id reads transaction status, GET
 // /api/circle/config reports setup status (masked App ID only, never the
-// key), POST /api/admin/circle-config saves the public App ID. All of
-// them need an admin session. The backend never holds a user key share
-// and never signs: challenge calls mint a short-lived user token with
-// POST /v1/w3s/users/token, use it once in memory, and return only the
-// challengeId. executeContract challenges are refused unless the target
-// contract is a StelixVault registered in Chain Manager — no vault is
-// deployed anywhere yet, so locks refuse honestly until one is.
+// key) plus the admin-set `authMethods` flags, POST /api/admin/circle-config
+// saves the public App ID. Social / email sign-in (Item 3): POST
+// /api/circle/device-token/social and POST /api/circle/device-token/email
+// mint the device token the SDK needs for performLogin / verifyOTP, POST
+// /api/circle/session/refresh re-issues a login session before its 14-day
+// userToken expires, and challenges + wallet listing also accept the
+// login session's userToken directly (token path) — social/email users
+// have no pre-registered external userId, so there is no mapping to look
+// up; the token itself identifies the user to Circle. POST
+// /api/admin/circle-auth saves the authMethods flags. The
+// /api/circle/* routes are PUBLIC to the mobile wallet (no admin
+// session): the PIN path is keyed by the device's unguessable UUID userId ->
+// circle_users mapping, and executing any challenge still needs the
+// user's approval in the SDK on their own device. Only
+// /api/admin/circle-config and /api/admin/circle-auth need an admin
+// session. The backend never holds a user key share and never signs:
+// challenge calls mint a short-lived user token with POST
+// /v1/w3s/users/token (PIN path) or reuse the login session's token
+// (social/email path), use it once in memory, and return only the
+// challengeId. executeContract challenges are allowlisted (registered
+// StelixVault, Arc USDC approve to a vault or the Gateway deposit
+// contract, or a deposit on the Gateway deposit contract) — see
+// isAllowedCircleExecuteContract in lib/circle.ts.
 //
 // REALTIME (live polling, NOT push): there is no websocket channel.
 // The wallet polls GET /api/sync every ~45s, on foreground, on network-
@@ -77,10 +94,11 @@ import { runStaticAudit, sha256Hex, type AuditFinding } from '../lib/auditCheck'
 import { API_KEY_CIRCLE_NAME, decryptApiKeyValue, deriveApiKeyEncryptionKey, encryptApiKeyValue, maskApiKeyHint, validateApiKeyName } from '../lib/apiKeys'
 import { validateFeePayload, type FeeConfig } from '../lib/fees'
 import { HISTORY_SETTING_KEYS, parseHistorySettings, validateHistorySettingsInput, type HistorySettings } from '../lib/historySettings'
+import { CIRCLE_ARC_SETTING_KEYS, CIRCLE_USYC_YIELD_SETTING_KEYS, parseCircleArcSettings, parseCircleUsycYieldSettings, validateCircleArcSettingsInput, validateCircleUsycYieldSettingsInput, type CircleArcSettings, type CircleUsycYieldSettings } from '../lib/circleTokens'
 import { requiredTokensForSale, smallestToWhole, tokensCoverHardCap } from '../lib/launchTerms'
 import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from '../lib/tokenEdit'
 import { decodePoolAddress, decodeSlot0, decodeUint128, getPoolCalldata, poolPrices, STX_USDC_FEE_TIER, UNISWAP_V3_FACTORY_ARC_MAINNET } from '../lib/pool'
-import { buildCircleChallengeRequest, CIRCLE_API_BASE, isValidCircleAppId, maskAppId, parseCircleError, validateCircleChallengeInput } from '../lib/circle'
+import { buildCircleChallengeRequest, CIRCLE_API_BASE, CIRCLE_AUTH_METHOD_KEYS, isAllowedCircleExecuteContract, isValidCircleAppId, maskAppId, parseCircleAuthMethods, parseCircleDeviceToken, parseCircleError, parseCircleRefreshedSession, validateCircleAuthMethodsInput, validateCircleChallengeInput, validateCircleDeviceTokenInput, validateCircleRefreshInput, type CircleAuthMethods } from '../lib/circle'
 import { isAddress, isTxHash, mainnetConfirmPhrase, testnetChainIdFor, validateDeployParams } from '../lib/deployParams'
 import { validateDeployPreset } from '../lib/deployPresets'
 import { validateMultisigInput } from '../lib/multisig'
@@ -649,17 +667,32 @@ async function circleCall(
   return { ok: true, status: r.status, data: parsed }
 }
 
+/** Mint a short-lived (60-minute) user session for one Circle user:
+ *  the userToken the SDK executes challenges with, plus the
+ *  encryptionKey the SDK needs alongside it. Both are returned ONLY
+ *  by POST /api/circle/session, to the device that registered the
+ *  userId — never stored, never logged, never in any other response.
+ *  circleUserToken below is the challenge-flow wrapper: challenges
+ *  need only the token, so the key stays out of that path. */
+async function circleUserSession(env: Env, externalUserId: string): Promise<{ ok: true; userToken: string; encryptionKey: string } | { ok: false; status: number; code: number | string; message: string }> {
+  const res = await circleCall(env, '/v1/w3s/users/token', { method: 'POST', body: { userId: externalUserId } })
+  if (!res.ok) return res
+  const data = (res.data as { data?: { userToken?: unknown; encryptionKey?: unknown } } | null)?.data
+  const userToken = typeof data?.userToken === 'string' ? data.userToken : ''
+  const encryptionKey = typeof data?.encryptionKey === 'string' ? data.encryptionKey : ''
+  if (userToken === '' || encryptionKey === '') {
+    return { ok: false, status: 502, code: 'circle_bad_response', message: 'Circle returned no user token — the challenge was not created.' }
+  }
+  return { ok: true, userToken, encryptionKey }
+}
+
 /** Mint a short-lived (60-minute) user session token for one challenge
  *  call. The token is used once, in memory, and never stored or returned:
  *  the mobile SDK needs the challengeId only, plus its own session. */
 async function circleUserToken(env: Env, externalUserId: string): Promise<{ ok: true; userToken: string } | { ok: false; status: number; code: number | string; message: string }> {
-  const res = await circleCall(env, '/v1/w3s/users/token', { method: 'POST', body: { userId: externalUserId } })
+  const res = await circleUserSession(env, externalUserId)
   if (!res.ok) return res
-  const token = (res.data as { data?: { userToken?: unknown } } | null)?.data?.userToken
-  if (typeof token !== 'string' || token === '') {
-    return { ok: false, status: 502, code: 'circle_bad_response', message: 'Circle returned no user token — the challenge was not created.' }
-  }
-  return { ok: true, userToken: token }
+  return { ok: true, userToken: res.userToken }
 }
 
 /** The public Circle App ID saved in D1 (circle_config, id = 1), or null
@@ -907,6 +940,51 @@ async function getHistorySettings(env: Env): Promise<HistorySettings> {
   })
 }
 
+/** Circle ARC token gate (admin_settings keys, see
+ *  src/lib/circleTokens.ts). Served to the wallet in /api/sync as
+ *  circleArcEnabled / circleArcAddress — the field names are
+ *  contractual, never rename them. Defaults apply when nothing is
+ *  saved yet (ARC off, no address). Never serves push tokens or
+ *  secrets. */
+async function getCircleArcSettings(env: Env): Promise<CircleArcSettings> {
+  return parseCircleArcSettings({
+    enabled: await getSetting(env, CIRCLE_ARC_SETTING_KEYS.enabled),
+    address: await getSetting(env, CIRCLE_ARC_SETTING_KEYS.address),
+  })
+}
+
+/** Circle USYC yield gate (Item 5 — one switch, default OFF). Stored
+ *  in admin_settings (migration 0016, no new migration) and served to
+ *  the wallet in /api/sync as circleUsycYieldEnabled — the field name
+ *  is contractual, never rename it. Defaults apply when nothing is
+ *  saved yet (section off). The switch only reveals the yield
+ *  section; the section itself reports USYC as unavailable (no yield
+ *  figures, no subscribe / redeem flow — see
+ *  src/lib/circleTokens.ts for why neither can be built honestly for
+ *  this wallet). Never serves push tokens or secrets. */
+async function getCircleUsycYieldSettings(env: Env): Promise<CircleUsycYieldSettings> {
+  return parseCircleUsycYieldSettings({
+    enabled: await getSetting(env, CIRCLE_USYC_YIELD_SETTING_KEYS.enabled),
+  })
+}
+
+/** Circle sign-in methods (Item 3 — social login / email OTP).
+ *  Admin_settings keys, see src/lib/circle.ts. These flags are set by
+ *  hand in the admin to mirror exactly what is enabled in Circle
+ *  Console — no SDK or Circle API reports them, so they cannot be
+ *  probed. Served to the wallet in GET /api/circle/config as
+ *  `authMethods`. Defaults apply when nothing is saved yet (PIN
+ *  only). Never serves push tokens or secrets. */
+async function getCircleAuthMethods(env: Env): Promise<CircleAuthMethods> {
+  return parseCircleAuthMethods({
+    pin: await getSetting(env, CIRCLE_AUTH_METHOD_KEYS.pin),
+    google: await getSetting(env, CIRCLE_AUTH_METHOD_KEYS.google),
+    apple: await getSetting(env, CIRCLE_AUTH_METHOD_KEYS.apple),
+    facebook: await getSetting(env, CIRCLE_AUTH_METHOD_KEYS.facebook),
+    emailOtp: await getSetting(env, CIRCLE_AUTH_METHOD_KEYS.emailOtp),
+  })
+}
+
 async function mainnetGate(env: Env, chainId: string): Promise<{ pass: boolean; reasons: string[] }> {
   const reasons: string[] = []
   const latestRun = await env.DB.prepare(
@@ -1137,6 +1215,8 @@ export default {
       const networkMode = await getNetworkMode(env)
       const appUpdate = await getLatestAppRelease(env)
       const historySettings = await getHistorySettings(env)
+      const circleArc = await getCircleArcSettings(env)
+      const circleUsycYield = await getCircleUsycYieldSettings(env)
       return json({
         version,
         chains,
@@ -1154,6 +1234,9 @@ export default {
         historyRpcEndpoint: historySettings.historyRpcEndpoint,
         historyCacheEnabled: historySettings.historyCacheEnabled,
         historyMode: historySettings.historyMode,
+        circleArcEnabled: circleArc.enabled,
+        circleArcAddress: circleArc.address,
+        circleUsycYieldEnabled: circleUsycYield.enabled,
       })
     }
 
@@ -1253,33 +1336,22 @@ export default {
       return json({ ok: true, disabled: true })
     }
 
-    // Everything below requires a valid admin session.
-    const authed = await readSession(req, env)
-    if (!authed && path.startsWith('/api/')) {
-      // Cyber feed: someone probing an admin endpoint without a session.
-      // The session check itself (/api/admin/session) is excluded — the
-      // login page calls it on every load, and a 401 there is normal.
-      if (path.startsWith('/api/admin/') && path !== '/api/admin/session' && path !== '/api/admin/logout') {
-        await logSecurityEvent(env, req, 'unauthorized-admin', 'intercepted', `unauthenticated request to ${path}`)
-      }
-      return json({ error: 'admin session required — sign in first' }, 401)
-    }
-    if (!authed) {
-      // Non-API paths fall through to the SPA below only when authed; otherwise
-      // the SPA itself redirects to login via its session check.
-    }
-
-    // Change the admin password from inside the admin (see handleChangePassword).
-    if (path === '/api/admin/change-password' && req.method === 'POST') {
-      if (!authed) return json({ error: 'admin session required — sign in first' }, 401)
-      return handleChangePassword(req, env, authed)
-    }
-
-    // ---- Circle User-Controlled Wallets (Arc only, EOA first) ----
-    // Proxy for api.circle.com /v1/w3s/. Every route here needs the admin
-    // session (the gate above). The backend creates challenges; the mobile
-    // SDK executes them and the user approves with their PIN. The backend
-    // never holds a user key share and never signs for a user.
+    // ---- Circle User-Controlled Wallets (Arc only, SCA for new wallets) ----
+    // Proxy for api.circle.com /v1/w3s/. These routes are PUBLIC to
+    // the mobile wallet (no admin session) — the wallet has no admin
+    // cookie and never will. The auth model is the device userId:
+    // the app generates a random UUID once per device, registers it
+    // with POST /api/circle/users, and every later call is keyed by
+    // that same userId -> circle_users mapping. A caller can only
+    // mint a session or create a challenge for a userId that exists
+    // in the mapping, the userId itself is unguessable, and executing
+    // any challenge still needs the user's PIN in the Circle SDK on
+    // their own device — creating a challenge alone moves no funds.
+    // The backend creates challenges; the mobile SDK executes them
+    // and the user approves with their PIN. The backend never holds
+    // a user key share and never signs for a user. Admin-only Circle
+    // settings (POST /api/admin/circle-config) stay behind the admin
+    // session gate below.
     if (path === '/api/circle/users' && req.method === 'POST') {
       const body = await readJson(req)
       const userId = String(body.userId ?? '').trim()
@@ -1303,9 +1375,99 @@ export default {
       if (typeof circleUserId !== 'string' || circleUserId === '') {
         return json({ error: 'Circle returned no user id — the user was not recorded.', code: 'circle_bad_response' }, 502)
       }
-      await env.DB.prepare('INSERT INTO circle_users (user_id, circle_user_id, email, created_by) VALUES (?, ?, ?, ?)').bind(userId, circleUserId, email, authed).run()
-      await audit(env, authed, 'circle.user_create', `Circle user created for ${userId} (Circle id ${circleUserId})`)
+      await env.DB.prepare('INSERT INTO circle_users (user_id, circle_user_id, email, created_by) VALUES (?, ?, ?, ?)').bind(userId, circleUserId, email, 'circle-mobile').run()
+      await audit(env, null, 'circle.user_create', `Circle user created for ${userId} (Circle id ${circleUserId})`)
       return json({ ok: true, userId, circleUserId, email }, 201)
+    }
+    // Mint a fresh 60-minute session for the mapped Circle user.
+    // The userToken + encryptionKey go ONLY to the device that
+    // registered this userId: they are never stored, never logged,
+    // and appear in no other response. The mobile SDK needs them to
+    // execute challenges; the backend's own challenge flow mints a
+    // separate token and never returns it.
+    if (path === '/api/circle/session' && req.method === 'POST') {
+      const body = await readJson(req)
+      const userId = String(body.userId ?? '').trim()
+      if (userId.length < 5 || userId.length > 50) {
+        return json({ error: 'userId is required (5–50 characters) — pass the Stelix user id; Circle stores it as the external user id.' }, 400)
+      }
+      const mapping = await env.DB.prepare('SELECT * FROM circle_users WHERE user_id = ?').bind(userId).first<{ circle_user_id: string }>()
+      if (!mapping) {
+        return json({ error: `No Circle user is registered for userId "${userId}" — create one first with POST /api/circle/users.`, code: 'circle_user_not_found' }, 404)
+      }
+      if (!(await getEffectiveCircleApiKey(env))) {
+        return json({ error: 'CIRCLE_API_KEY is not set — save a key named `circle` on the API Keys page, or set it with: wrangler pages secret put CIRCLE_API_KEY --project-name stelix-admin. No session was created.', code: 'circle_api_key_missing' }, 503)
+      }
+      const session = await circleUserSession(env, userId)
+      if (!session.ok) return json({ error: session.message, code: session.code, circleStatus: session.status }, circleStatusToHttp(session.status))
+      return json({ userId, userToken: session.userToken, encryptionKey: session.encryptionKey })
+    }
+    // Device tokens for social / email sign-in (Item 3). The mobile
+    // SDK needs a { deviceToken, deviceEncryptionKey } pair before it
+    // can run performLogin (social) or verifyOTP (email code) — and
+    // minting one needs the API key, so it lives here, never in the
+    // app. The pair is returned once to the device that asked for it;
+    // it is never stored or logged. The email call also triggers
+    // Circle sending the OTP email (via the SMTP provider configured
+    // in Console — Circle does not send the email itself).
+    // Public to the mobile wallet, like the other /api/circle/*
+    // routes: the deviceId comes from the SDK on the device, and a
+    // device token alone creates no user, wallet or challenge — the
+    // user still has to complete the provider / OTP sign-in on their
+    // own device to get a session.
+    if ((path === '/api/circle/device-token/social' || path === '/api/circle/device-token/email') && req.method === 'POST') {
+      const isEmail = path.endsWith('/email')
+      const body = await readJson(req)
+      const { value, errors } = validateCircleDeviceTokenInput(body, { email: isEmail })
+      if (!value) return json({ error: errors[0] ?? 'invalid request', details: errors }, 400)
+      if (!(await getEffectiveCircleApiKey(env))) {
+        return json({ error: 'CIRCLE_API_KEY is not set — save a key named `circle` on the API Keys page, or set it with: wrangler pages secret put CIRCLE_API_KEY --project-name stelix-admin. No device token was created.', code: 'circle_api_key_missing' }, 503)
+      }
+      const circlePath = isEmail ? '/v1/w3s/users/email/token' : '/v1/w3s/users/social/token'
+      const res = await circleCall(env, circlePath, {
+        method: 'POST',
+        body: {
+          idempotencyKey: value.idempotencyKey,
+          deviceId: value.deviceId,
+          ...(value.email ? { email: value.email } : {}),
+        },
+      })
+      if (!res.ok) return json({ error: res.message, code: res.code, circleStatus: res.status }, circleStatusToHttp(res.status))
+      const deviceToken = parseCircleDeviceToken(res.data)
+      if (!deviceToken) {
+        return json({ error: 'Circle returned no device token — sign-in was not started.', code: 'circle_bad_response' }, 502)
+      }
+      return json({ data: deviceToken })
+    }
+    // Refresh a social / email login session before its 14-day
+    // userToken expires. The app sends the userToken + refreshToken
+    // from its in-memory login result; the Worker forwards them to
+    // Circle (POST /v1/w3s/users/token/refresh) and returns the new
+    // session. Nothing is stored or logged — the refreshToken is a
+    // secret that only ever travels over HTTPS between the device and
+    // this Worker. PIN sessions do not use this endpoint: they are
+    // re-minted via POST /api/circle/session (60-minute tokens).
+    if (path === '/api/circle/session/refresh' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { value, errors } = validateCircleRefreshInput(body)
+      if (!value) return json({ error: errors[0] ?? 'invalid request', details: errors }, 400)
+      if (!(await getEffectiveCircleApiKey(env))) {
+        return json({ error: 'CIRCLE_API_KEY is not set — save a key named `circle` on the API Keys page, or set it with: wrangler pages secret put CIRCLE_API_KEY --project-name stelix-admin. The session was not refreshed.', code: 'circle_api_key_missing' }, 503)
+      }
+      const res = await circleCall(env, '/v1/w3s/users/token/refresh', {
+        method: 'POST',
+        body: {
+          userToken: value.userToken,
+          refreshToken: value.refreshToken,
+          ...(value.deviceId ? { deviceId: value.deviceId } : {}),
+        },
+      })
+      if (!res.ok) return json({ error: res.message, code: res.code, circleStatus: res.status }, circleStatusToHttp(res.status))
+      const refreshed = parseCircleRefreshedSession(res.data)
+      if (!refreshed) {
+        return json({ error: 'Circle returned no refreshed session — sign in again.', code: 'circle_bad_response' }, 502)
+      }
+      return json(refreshed)
     }
     if (path === '/api/circle/challenges' && req.method === 'POST') {
       const body = await readJson(req)
@@ -1313,45 +1475,81 @@ export default {
       if (!value) {
         return json({ error: errors[0] ?? 'invalid challenge', details: errors }, 400)
       }
-      // executeContract may only target a StelixVault that is deployed
-      // and registered in Chain Manager. No vault is deployed anywhere
-      // yet, so until one is, every lock attempt is refused here with a
-      // clear message instead of reaching Circle.
+      // executeContract is allowlisted, not open: a registered
+      // StelixVault, an Arc-USDC approve to a registered vault or a
+      // GatewayWallet, or a deposit on a GatewayWallet (see
+      // isAllowedCircleExecuteContract). The old vault-only check
+      // refused every approve step — including the lock flow's own
+      // approve, since the token contract is never a vault.
       if (value.type === 'executeContract') {
         const chains = await getChains(env)
-        const vault = chains.find((c) => c.vault_address && c.vault_address.toLowerCase() === (value.contractAddress ?? '').toLowerCase())
-        if (!vault) {
-          return json({ error: `Contract ${value.contractAddress} is not a registered StelixVault — no vault is deployed on any chain yet. Deploy a vault in Contract Studio and register it in Chain Manager first; lock attempts are refused until then.`, code: 'vault_not_registered' }, 400)
+        const vaultAddresses = chains.map((c) => c.vault_address).filter((a): a is string => Boolean(a))
+        if (!isAllowedCircleExecuteContract(value, vaultAddresses)) {
+          return json({ error: `Contract ${value.contractAddress} is not an allowed Circle contract call — executeContract only targets a registered StelixVault, an Arc USDC approve to a registered vault or the Gateway deposit contract, or a deposit on the Gateway deposit contract.`, code: 'contract_not_allowed' }, 400)
         }
       }
-      const mapping = await env.DB.prepare('SELECT * FROM circle_users WHERE user_id = ?').bind(value.userId).first<{ circle_user_id: string }>()
-      if (!mapping) {
+      // Token path (social / email login): the login session's
+      // userToken IS the user's identity to Circle, so there is no
+      // userId mapping to look up — Circle never gave us an external
+      // userId for these users, and POST /api/circle/users is bypassed
+      // for them. The token is used as the X-User-Token for this one
+      // challenge call and never stored. PIN path: the mapping lookup
+      // below, exactly as before.
+      const mapping = value.userToken
+        ? null
+        : await env.DB.prepare('SELECT * FROM circle_users WHERE user_id = ?').bind(value.userId).first<{ circle_user_id: string }>()
+      if (!value.userToken && !mapping) {
         return json({ error: `No Circle user is registered for userId "${value.userId}" — create one first with POST /api/circle/users.`, code: 'circle_user_not_found' }, 404)
       }
       if (!(await getEffectiveCircleApiKey(env))) {
         return json({ error: 'CIRCLE_API_KEY is not set — save a key named `circle` on the API Keys page, or set it with: wrangler pages secret put CIRCLE_API_KEY --project-name stelix-admin. No challenge was created.', code: 'circle_api_key_missing' }, 503)
       }
-      const tokenRes = await circleUserToken(env, value.userId)
-      if (!tokenRes.ok) return json({ error: tokenRes.message, code: tokenRes.code, circleStatus: tokenRes.status }, circleStatusToHttp(tokenRes.status))
+      let challengeUserToken: string
+      if (value.userToken) {
+        challengeUserToken = value.userToken
+      } else {
+        const tokenRes = await circleUserToken(env, value.userId)
+        if (!tokenRes.ok) return json({ error: tokenRes.message, code: tokenRes.code, circleStatus: tokenRes.status }, circleStatusToHttp(tokenRes.status))
+        challengeUserToken = tokenRes.userToken
+      }
       const { path: circlePath, body: circleBody } = buildCircleChallengeRequest(value, crypto.randomUUID())
-      const res = await circleCall(env, circlePath, { method: 'POST', userToken: tokenRes.userToken, body: circleBody })
+      const res = await circleCall(env, circlePath, { method: 'POST', userToken: challengeUserToken, body: circleBody })
       if (!res.ok) return json({ error: res.message, code: res.code, circleStatus: res.status }, circleStatusToHttp(res.status))
       const challengeId = (res.data as { data?: { challengeId?: unknown } } | null)?.data?.challengeId
       if (typeof challengeId !== 'string' || challengeId === '') {
         return json({ error: 'Circle returned no challengeId — the challenge was not created.', code: 'circle_bad_response' }, 502)
       }
       // Audit trail only: the user token is never stored, and only the
-      // challengeId is returned to the caller.
+      // challengeId is returned to the caller. Token-path challenges
+      // have no Circle user id on file — the audit records the app's
+      // derived login key (e.g. `social:Google:<uuid>`) instead, so
+      // the row stays queryable.
       try {
-        await env.DB.prepare('INSERT INTO circle_challenges (challenge_id, circle_user_id, type, blockchain, wallet_id, contract_address) VALUES (?, ?, ?, ?, ?, ?)').bind(challengeId, mapping.circle_user_id, value.type, value.blockchain, value.walletId ?? null, value.contractAddress ?? null).run()
+        await env.DB.prepare('INSERT INTO circle_challenges (challenge_id, circle_user_id, type, blockchain, wallet_id, contract_address) VALUES (?, ?, ?, ?, ?, ?)').bind(challengeId, mapping?.circle_user_id ?? (value.userId || 'login-session'), value.type, value.blockchain, value.walletId ?? null, value.contractAddress ?? null).run()
       } catch {
         // The challenge already exists at Circle; a D1 audit write must
         // not fail the response.
       }
-      await audit(env, authed, 'circle.challenge_create', `${value.type} challenge ${challengeId} created for ${value.userId} on ${value.blockchain}`)
+      await audit(env, null, 'circle.challenge_create', `${value.type} challenge ${challengeId} created for ${value.userId || 'login session'} on ${value.blockchain}`)
       return json({ challengeId, type: value.type, blockchain: value.blockchain }, 201)
     }
     if (path === '/api/circle/wallets' && req.method === 'GET') {
+      // Token path (social / email login): the login session's
+      // userToken identifies the user to Circle directly — GET
+      // /v1/w3s/wallets with the token in the X-User-Token header
+      // lists that user's wallets with no userId at all. The token
+      // travels in a header, never in the query string (query strings
+      // get logged); it is never stored. PIN path below is unchanged.
+      const sessionToken = (req.headers.get('x-circle-user-token') ?? '').trim()
+      if (sessionToken !== '') {
+        if (!(await getEffectiveCircleApiKey(env))) {
+          return json({ error: 'CIRCLE_API_KEY is not set — save a key named `circle` on the API Keys page, or set it with: wrangler pages secret put CIRCLE_API_KEY --project-name stelix-admin.', code: 'circle_api_key_missing' }, 503)
+        }
+        const res = await circleCall(env, '/v1/w3s/wallets', { method: 'GET', userToken: sessionToken })
+        if (!res.ok) return json({ error: res.message, code: res.code, circleStatus: res.status }, circleStatusToHttp(res.status))
+        const wallets = (res.data as { data?: { wallets?: unknown } } | null)?.data?.wallets
+        return json({ wallets: Array.isArray(wallets) ? wallets : [] })
+      }
       const userId = (url.searchParams.get('userId') ?? '').trim()
       if (!userId) return json({ error: 'userId query parameter is required' }, 400)
       const mapping = await env.DB.prepare('SELECT * FROM circle_users WHERE user_id = ?').bind(userId).first<{ circle_user_id: string }>()
@@ -1424,9 +1622,36 @@ export default {
         circleAppIdMatches,
         circleError,
         vaultDeployed,
+        // Sign-in methods the admin switched on to mirror Circle
+        // Console (PIN only until the admin enables more). The wallet
+        // renders only these — never a probed or guessed list.
+        authMethods: await getCircleAuthMethods(env),
         note,
       })
     }
+
+    // Everything below requires a valid admin session.
+    const authed = await readSession(req, env)
+    if (!authed && path.startsWith('/api/')) {
+      // Cyber feed: someone probing an admin endpoint without a session.
+      // The session check itself (/api/admin/session) is excluded — the
+      // login page calls it on every load, and a 401 there is normal.
+      if (path.startsWith('/api/admin/') && path !== '/api/admin/session' && path !== '/api/admin/logout') {
+        await logSecurityEvent(env, req, 'unauthorized-admin', 'intercepted', `unauthenticated request to ${path}`)
+      }
+      return json({ error: 'admin session required — sign in first' }, 401)
+    }
+    if (!authed) {
+      // Non-API paths fall through to the SPA below only when authed; otherwise
+      // the SPA itself redirects to login via its session check.
+    }
+
+    // Change the admin password from inside the admin (see handleChangePassword).
+    if (path === '/api/admin/change-password' && req.method === 'POST') {
+      if (!authed) return json({ error: 'admin session required — sign in first' }, 401)
+      return handleChangePassword(req, env, authed)
+    }
+
     if (path === '/api/admin/circle-config' && req.method === 'POST') {
       const body = await readJson(req)
       const appId = String(body.appId ?? '').trim()
@@ -2391,6 +2616,61 @@ export default {
       const id = (run as unknown as { meta?: { last_row_id?: number } }).meta?.last_row_id ?? null
       return json({ ok: true, id }, 201)
     }
+    // PATCH /api/admin/releases/:id — edit a published release in
+    // place (Releases page Edit button). Same server-side validation
+    // as publish: version must look like X.Y.Z, url must be http(s),
+    // notes at most 2000 characters. Only the fields sent are changed.
+    // DELETE /api/admin/releases/:id — remove a release. Deleting the
+    // live (latest) release falls back cleanly: getLatestAppRelease
+    // reads `ORDER BY id DESC LIMIT 1` and returns null when no rows
+    // remain, so /api/sync then serves appUpdate: null ("no release")
+    // instead of a stale version — no special-casing needed here, the
+    // bumpSync below just makes the wallet pick it up on its next sync.
+    const releaseIdMatch = /^\/api\/admin\/releases\/(\d+)$/.exec(path)
+    if (releaseIdMatch && req.method === 'PATCH') {
+      const id = Number(releaseIdMatch[1])
+      const body = await readJson(req)
+      const row = await env.DB.prepare('SELECT * FROM app_releases WHERE id = ?').bind(id).first<{ version: string }>()
+      if (!row) return json({ error: 'release not found' }, 404)
+      const sets: string[] = []
+      const values: unknown[] = []
+      const set = (col: string, v: unknown) => { sets.push(`${col} = ?`); values.push(v) }
+      if (body.version !== undefined) {
+        const version = String(body.version).trim()
+        if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) return json({ error: 'version must look like X.Y.Z (e.g. 2.1.0)' }, 400)
+        set('version', version)
+      }
+      if (body.notes !== undefined) {
+        const notes = String(body.notes).trim()
+        if (notes.length > 2000) return json({ error: 'notes must be 2000 characters or fewer' }, 400)
+        set('notes', notes || null)
+      }
+      if (body.url !== undefined) {
+        const url = String(body.url).trim()
+        if (!/^https?:\/\/.+/.test(url)) return json({ error: 'url must be an http(s) URL' }, 400)
+        set('url', url)
+      }
+      if (body.force !== undefined) {
+        if (body.force !== true && body.force !== false && body.force !== 0 && body.force !== 1) {
+          return json({ error: 'force must be true or false' }, 400)
+        }
+        set('force', body.force === true || body.force === 1 ? 1 : 0)
+      }
+      if (sets.length === 0) return json({ error: 'nothing to update' }, 400)
+      await env.DB.prepare(`UPDATE app_releases SET ${sets.join(', ')} WHERE id = ?`).bind(...values, id).run()
+      await bumpSync(env)
+      await audit(env, authed, 'release.update', `app release id ${id} updated: ${sets.join(', ')}`)
+      return json({ ok: true })
+    }
+    if (releaseIdMatch && req.method === 'DELETE') {
+      const id = Number(releaseIdMatch[1])
+      const row = await env.DB.prepare('SELECT * FROM app_releases WHERE id = ?').bind(id).first<{ version: string }>()
+      if (!row) return json({ error: 'release not found' }, 404)
+      await env.DB.prepare('DELETE FROM app_releases WHERE id = ?').bind(id).run()
+      await bumpSync(env)
+      await audit(env, authed, 'release.delete', `app release ${row.version} (id ${id}) deleted`)
+      return json({ ok: true })
+    }
 
     // ---- Maintenance Mode ----
     // GET returns the current state; POST sets it. Scope 'all' shows a
@@ -2464,22 +2744,122 @@ export default {
       const { settings, errors } = validateHistorySettingsInput(body)
       if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
       if ('smcDaoWallet' in settings) {
-        if (settings.smcDaoWallet === null) await deleteSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet)
-        else await setSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet, settings.smcDaoWallet)
+        const smc = settings.smcDaoWallet
+        if (smc === null) await deleteSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet)
+        else if (smc !== undefined) await setSetting(env, HISTORY_SETTING_KEYS.smcDaoWallet, smc)
       }
       if ('historyRpcEndpoint' in settings) {
-        if (settings.historyRpcEndpoint === null) await deleteSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint)
-        else await setSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint, settings.historyRpcEndpoint)
+        const rpc = settings.historyRpcEndpoint
+        if (rpc === null) await deleteSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint)
+        else if (rpc !== undefined) await setSetting(env, HISTORY_SETTING_KEYS.historyRpcEndpoint, rpc)
       }
       if ('historyCacheEnabled' in settings) {
         await setSetting(env, HISTORY_SETTING_KEYS.historyCacheEnabled, settings.historyCacheEnabled ? '1' : '0')
       }
       if ('historyMode' in settings) {
-        await setSetting(env, HISTORY_SETTING_KEYS.historyMode, settings.historyMode)
+        const mode = settings.historyMode
+        if (mode !== undefined) await setSetting(env, HISTORY_SETTING_KEYS.historyMode, mode)
       }
       await bumpSync(env)
       const saved = await getHistorySettings(env)
       await audit(env, authed, 'history_settings.set', `History settings saved — SMC DAO wallet ${saved.smcDaoWallet ? 'set' : 'cleared'}, RPC ${saved.historyRpcEndpoint ? 'set' : 'default'}, cache ${saved.historyCacheEnabled ? 'on' : 'off'}, mode ${saved.historyMode}`)
+      return json({ ok: true, ...saved })
+    }
+
+    // ---- Circle ARC token gate ----
+    // GET/POST /api/admin/circle-arc (admin session required). The two
+    // fields live in admin_settings (migration 0016, no new migration)
+    // and are served to the wallet in /api/sync as circleArcEnabled /
+    // circleArcAddress. POST accepts a partial update — only the keys
+    // present are changed. Blank/null clears the address (the row is
+    // deleted, so /api/sync serves null). Every save bumps the sync
+    // version, so the wallet picks it up within ~45s. ARC has NOT
+    // launched: the wallet lists ARC only when the switch is on AND a
+    // valid contract address is saved — the address must come from the
+    // Circle / Arc docs at launch.
+    if (path === '/api/admin/circle-arc' && req.method === 'GET') {
+      return json({ ok: true, ...(await getCircleArcSettings(env)) })
+    }
+    if (path === '/api/admin/circle-arc' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateCircleArcSettingsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      if ('enabled' in settings) {
+        await setSetting(env, CIRCLE_ARC_SETTING_KEYS.enabled, settings.enabled ? '1' : '0')
+      }
+      if ('address' in settings) {
+        const address = settings.address
+        if (address === null) await deleteSetting(env, CIRCLE_ARC_SETTING_KEYS.address)
+        else if (address !== undefined) await setSetting(env, CIRCLE_ARC_SETTING_KEYS.address, address)
+      }
+      await bumpSync(env)
+      const saved = await getCircleArcSettings(env)
+      await audit(env, authed, 'circle_arc.set', `ARC token gate saved — ARC ${saved.enabled ? 'ON' : 'OFF'}, address ${saved.address ? 'set' : 'not set'}`)
+      return json({ ok: true, ...saved })
+    }
+
+    // ---- Circle USYC yield gate (Item 5) ----
+    // GET/POST /api/admin/circle-usyc-yield (admin session required).
+    // The one switch lives in admin_settings (migration 0016, no new
+    // migration) and is served to the wallet in /api/sync as
+    // circleUsycYieldEnabled. POST accepts a partial update — only the
+    // keys present are changed. Every save bumps the sync version, so
+    // the wallet picks it up within ~45s. Switching it on reveals the
+    // USYC yield section in the Circle wallet; the section itself
+    // reports USYC as unavailable — there is no yield figure and no
+    // subscribe / redeem flow behind it (USYC is institutional-only
+    // and no Entitlements read method could be verified — see
+    // src/lib/circleTokens.ts). The switch must never be presented as
+    // enabling yield.
+    if (path === '/api/admin/circle-usyc-yield' && req.method === 'GET') {
+      return json({ ok: true, ...(await getCircleUsycYieldSettings(env)) })
+    }
+    if (path === '/api/admin/circle-usyc-yield' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateCircleUsycYieldSettingsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      if ('enabled' in settings) {
+        await setSetting(env, CIRCLE_USYC_YIELD_SETTING_KEYS.enabled, settings.enabled ? '1' : '0')
+      }
+      await bumpSync(env)
+      const saved = await getCircleUsycYieldSettings(env)
+      await audit(env, authed, 'circle_usyc_yield.set', `USYC yield gate saved — yield section ${saved.enabled ? 'ON' : 'OFF'} (section reports unavailable; no yield or subscribe flow)`)
+      return json({ ok: true, ...saved })
+    }
+
+    // ---- Circle sign-in methods (Item 3 — social login / email OTP) ----
+    // GET/POST /api/admin/circle-auth (admin session required). The
+    // five flags live in admin_settings (migration 0016, no new
+    // migration) and are served to the wallet in GET /api/circle/config
+    // as `authMethods`. POST accepts a partial update — only the keys
+    // present are changed. These flags are set BY HAND to mirror
+    // exactly what is enabled in Circle Console → Wallets →
+    // User-Controlled → Configurator → Authentication Methods: no SDK
+    // or Circle API reports them, so they cannot be probed. Switching
+    // a method on here without the matching Console enablement (and
+    // its native setup — google-services.json, Apple Services ID,
+    // Facebook App ID) offers a sign-in that fails at login with
+    // Circle error 155720 / 155721, and the wallet then hides it.
+    // Every save bumps the sync version, so the wallet picks it up
+    // within ~45s. PIN is the default method and stays on unless the
+    // admin switches it off.
+    if (path === '/api/admin/circle-auth' && req.method === 'GET') {
+      return json({ ok: true, ...(await getCircleAuthMethods(env)) })
+    }
+    if (path === '/api/admin/circle-auth' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateCircleAuthMethodsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      const keys: (keyof CircleAuthMethods)[] = ['pin', 'google', 'apple', 'facebook', 'emailOtp']
+      for (const key of keys) {
+        if (key in settings) {
+          await setSetting(env, CIRCLE_AUTH_METHOD_KEYS[key], settings[key] ? '1' : '0')
+        }
+      }
+      await bumpSync(env)
+      const saved = await getCircleAuthMethods(env)
+      const on = keys.filter((k) => saved[k])
+      await audit(env, authed, 'circle.auth_methods_set', `Circle sign-in methods saved — on: ${on.length > 0 ? on.join(', ') : 'none'}`)
       return json({ ok: true, ...saved })
     }
 

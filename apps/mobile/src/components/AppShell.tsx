@@ -42,8 +42,12 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
   const { address, wallets, activeWalletId, switchWallet, removeWallet, chain, availableChains } = useApp();
   /** Circle (Arc) wallet, if its provider is mounted — shown as its
    *  own row in the Wallets sheet below, with the Arc logo. It is
-   *  Arc-only and has no chain switch of its own. */
+   *  Arc-only and has no chain switch of its own. The row (and its
+   *  footer line) show only once a Circle wallet actually exists on
+   *  this device: the provider is always mounted, so its mere
+   *  presence says nothing — gate on the wallet itself. */
   const circle = useCircleWalletOptional();
+  const hasCircleWallet = circle?.activeWallet != null;
   const { width } = useWindowDimensions();
   const isNarrow = width < 360;
   const [netOpen, setNetOpen] = useState(false);
@@ -128,9 +132,11 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           );
         })}
         {/* Circle wallet (Arc only) — held alongside the wallets
-            above. Tapping opens the Circle wallet screen; the Circle
-            wallet has no chain switch and never leaves Arc. */}
-        {circle ? (
+            above. Shown only when a Circle wallet exists on this
+            device (see hasCircleWallet). Tapping opens the Circle
+            wallet screen; the Circle wallet has no chain switch and
+            never leaves Arc. */}
+        {hasCircleWallet ? (
           <Pressable
             style={styles.walletRow}
             onPress={() => {
@@ -142,7 +148,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
             <View style={styles.walletMid}>
               <Text style={styles.walletName}>Circle wallet</Text>
               <Text style={styles.walletAddr}>
-                {circle.activeWallet ? shortAddress(circle.activeWallet.address) : 'Arc only'}
+                {circle?.activeWallet ? shortAddress(circle.activeWallet.address) : 'Arc only'}
               </Text>
             </View>
             <ChevronRight size={16} color={COLORS.textMuted} />
@@ -163,7 +169,9 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
         </Pressable>
         <Text style={styles.sheetHint}>Tap a wallet to switch to it. Tap the active wallet to copy its address.</Text>
         <Text style={styles.sheetHint}>All your wallets stay saved on this device. Removing a wallet deletes it from this device — back up its seed phrase first.</Text>
-        <Text style={styles.sheetHint}>The Circle wallet is Arc only and has no seed phrase.</Text>
+        {hasCircleWallet ? (
+          <Text style={styles.sheetHint}>The Circle wallet is Arc only and has no seed phrase.</Text>
+        ) : null}
       </BottomSheet>
     </>
   );

@@ -143,6 +143,28 @@ export function isCctpSupported(chainId: string): boolean {
   return getCctpChain(chainId) !== null;
 }
 
+/** Which leg of a CCTP bridge a recorded local tx is: the burn leg
+ *  sends USDC to the TokenMessenger; the mint leg comes from the
+ *  MessageTransmitter. Anything else is just a bridge record. Pure —
+ *  used by the Bridge screen's recent-transfers list, which reads
+ *  only what the local ledger actually recorded. */
+export function bridgeLegKind(tx: { from: string; to: string }): 'sent' | 'received' | 'bridge' {
+  if (tx.to.toLowerCase() === CCTP_V2_ADDRESSES.tokenMessenger.toLowerCase()) return 'sent';
+  if (tx.from.toLowerCase() === CCTP_V2_ADDRESSES.messageTransmitter.toLowerCase()) return 'received';
+  return 'bridge';
+}
+
+/**
+ * Honest estimated time for a CCTP transfer from this source chain.
+ * Standard attestation takes seconds from Arc but ~15–19 min from
+ * Ethereum/Base (see pollAttestation); Fast is seconds wherever it is
+ * offered. A label only — never a precise promise.
+ */
+export function estimateCctpTimeLabel(sourceChainId: string, speed: 'standard' | 'fast'): string {
+  if (speed === 'fast') return 'Seconds';
+  return sourceChainId === 'arc-mainnet' ? 'Seconds' : 'Up to about 20 minutes';
+}
+
 /**
  * Chains the Bridge screen may offer: usable, EVM, mainnet chains the
  * wallet serves that are also Circle-verified CCTP chains. A chain the

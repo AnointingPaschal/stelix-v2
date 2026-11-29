@@ -9,6 +9,7 @@ import {
   normalizeChainId,
   resolveTokenLogo,
   trustWalletLogoUrl,
+  trustWalletNativeLogoUrl,
   verifyImageUrl,
 } from '../tokenLogos';
 
@@ -295,5 +296,25 @@ describe('Stelix sources (registry + on-chain factory)', () => {
     await expect(fetchFactoryLogo({ tokenFactoryAddress: null, rpcUrl: 'https://example.invalid' }, WKC)).resolves.toBeNull();
     await expect(fetchFactoryLogo({ tokenFactoryAddress: 'not-an-address', rpcUrl: 'https://example.invalid' }, WKC)).resolves.toBeNull();
     await expect(fetchFactoryLogo({ tokenFactoryAddress: '0x1111111111111111111111111111111111111111', rpcUrl: 'https://example.invalid' }, 'not-an-address')).resolves.toBeNull();
+  });
+});
+
+describe('Arc chain logo: the chain shows the Arc logo, not the USDC logo', () => {
+  it('Arc Mainnet maps to the Trust Wallet arc folder', () => {
+    expect(trustWalletNativeLogoUrl('arc-mainnet')).toBe(
+      'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/arc/info/logo.png',
+    );
+  });
+
+  it('the Arc Mainnet native asset resolves to the Trust Wallet Arc logo, not CoinGecko USDC', async () => {
+    const { fetch } = stubFetch({
+      'raw.githubusercontent.com': { status: 200, contentType: 'image/png' },
+    });
+    const r = await resolveTokenLogo('arc-mainnet', '', { fetchImpl: fetch });
+    expect(r.source).toBe('trustwallet');
+    expect(r.url).toBe(
+      'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/arc/info/logo.png',
+    );
+    expect(r.url).not.toContain('coingecko');
   });
 });

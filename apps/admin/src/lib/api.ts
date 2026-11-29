@@ -3,7 +3,7 @@
 // message, and pages render a real empty state or an honest error instead of
 // invented figures.
 import type {
-  AuditEntry, AuditRun, Chain, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow,
+  AuditEntry, AuditRun, Chain, CircleArcSettings, CircleAuthMethods, CircleUsycYieldSettings, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow,
 } from './types'
 
 async function live<T>(path: string, init?: RequestInit): Promise<T> {
@@ -181,6 +181,9 @@ export interface CircleConfigStatus {
   circleAppIdMatches: boolean | null
   circleError: string | null
   vaultDeployed: boolean
+  /** Sign-in methods switched on to mirror Circle Console (PIN only
+   *  until the admin enables more). The wallet renders only these. */
+  authMethods: CircleAuthMethods
   note: string
 }
 
@@ -626,6 +629,18 @@ export const api = {
   async publishRelease(data: { version: string; notes?: string | null; url: string; force: boolean }): Promise<{ ok: boolean; id: number | null }> {
     return post('/api/admin/releases', data)
   },
+  /** Edit a published release in place — only the fields sent change. */
+  async updateRelease(id: number, data: { version?: string; notes?: string | null; url?: string; force?: boolean }): Promise<{ ok: boolean }> {
+    return patchJson(`/api/admin/releases/${id}`, data)
+  },
+  /** Delete a release. Deleting the live one makes /api/sync serve
+   *  appUpdate: null ("no release") on the next sync — no stale
+   *  version is ever served. */
+  async deleteRelease(id: number): Promise<{ ok: boolean }> {
+    const r = await fetch(`/api/admin/releases/${id}`, { method: 'DELETE', credentials: 'same-origin' })
+    if (!r.ok) throw new Error(`Delete failed: ${r.status}`)
+    return r.json() as Promise<{ ok: boolean }>
+  },
   async deleteAnnouncement(id: number): Promise<{ ok: boolean }> {
     const r = await fetch(`/api/admin/announcements?id=${id}`, { method: 'DELETE', credentials: 'same-origin' })
     if (!r.ok) throw new Error(`Delete failed: ${r.status}`)
@@ -732,6 +747,35 @@ export const api = {
   },
   async saveCircleAppId(appId: string): Promise<{ ok: boolean; appIdMasked: string | null }> {
     return post('/api/admin/circle-config', { appId })
+  },
+  /** ARC token gate (Circle Wallets page): the switch + the official
+   *  ARC contract address. The wallet lists ARC only when the switch
+   *  is on and a valid address is saved. */
+  async getCircleArcSettings(): Promise<CircleArcSettings> {
+    return live('/api/admin/circle-arc')
+  },
+  async saveCircleArcSettings(data: Partial<CircleArcSettings>): Promise<CircleArcSettings> {
+    return post('/api/admin/circle-arc', data)
+  },
+  /** USYC yield gate (Circle Wallets page): the single switch. On
+   *  reveals the yield section in the Circle wallet; the section
+   *  itself reports USYC as unavailable (no yield, no subscribe /
+   *  redeem flow). */
+  async getCircleUsycYieldSettings(): Promise<CircleUsycYieldSettings> {
+    return live('/api/admin/circle-usyc-yield')
+  },
+  async saveCircleUsycYieldSettings(data: Partial<CircleUsycYieldSettings>): Promise<CircleUsycYieldSettings> {
+    return post('/api/admin/circle-usyc-yield', data)
+  },
+  /** Sign-in methods (Circle Wallets page): PIN + Google / Apple /
+   *  Facebook / email OTP. These flags mirror what is enabled in
+   *  Circle Console — they are set by hand, never probed. The wallet
+   *  renders only the methods switched on here. */
+  async getCircleAuthMethods(): Promise<CircleAuthMethods> {
+    return live('/api/admin/circle-auth')
+  },
+  async saveCircleAuthMethods(data: Partial<CircleAuthMethods>): Promise<CircleAuthMethods> {
+    return post('/api/admin/circle-auth', data)
   },
   async getMultisigs(): Promise<MultisigRow[]> {
     const d = await live<{ multisigs: MultisigDbRow[] }>('/api/admin/multisigs')

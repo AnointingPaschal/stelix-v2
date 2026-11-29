@@ -66,8 +66,8 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, size }) => <SettingsIcon size={size} strokeWidth={2} color={color} />,
         }}
       />
-      <Tabs.Screen name="vault" options={{ href: null }} />
-      <Tabs.Screen name="swap" options={{ href: null }} />
+      <Tabs.Screen name="vault" options={{ tabBarButton: () => null }} />
+      <Tabs.Screen name="swap" options={{ tabBarButton: () => null }} />
     </Tabs>
   );
 }

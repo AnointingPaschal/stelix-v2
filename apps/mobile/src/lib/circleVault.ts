@@ -4,11 +4,15 @@
  *
  * How a Circle lock works, honestly:
  * 1. The vault MUST be deployed on Arc and registered (built-in
- *    registry or admin Contract Studio). There is NO vault deployed
- *    anywhere right now, so today this module always refuses — see
+ *    registry or admin Contract Studio). When no vault address is
+ *    registered for the chain, this module refuses — see
  *    buildCircleCreateLockChallenge() returning { ok: false } with the
  *    not-deployed message. That refusal is the correct behaviour, not
- *    a bug: a lock that was never submitted is not a lock.
+ *    a bug: a lock that was never submitted is not a lock. The Arc
+ *    Mainnet vault IS registered (live /api/sync, verified 2026-11-29:
+ *    0x875C3d3CA3c8E14D293b795225fDd3d6117f4C86, code confirmed
+ *    on-chain via eth_getCode on rpc.mainnet.arc.io), so the Circle
+ *    path is available there once the app has synced.
  * 2. When a vault exists, locking takes TWO user-approved Circle
  *    challenges, in order: ERC-20 approve(vault, amount), then
  *    StelixVault.createLock(params). Each one opens the Circle PIN UI
@@ -164,4 +168,18 @@ export function circleVaultRefusal(chainId: string, vaultAddressOverride?: strin
     minReceiveUsd: 0,
   });
   return res.ok ? null : res.reason;
+}
+
+/**
+ * True exactly when a Circle lock could be built on this chain with
+ * the given registered vault address — the SAME refusal predicate
+ * buildCircleCreateLockChallenge uses, via circleVaultRefusal. UI
+ * callers gate the Circle lock entry points on this (hide the lock
+ * UI when false) instead of showing the refusal as an error. A vault
+ * registered in Contract Studio (live /api/sync) makes this true on
+ * the next sync; before that it is false and the lock UI stays
+ * hidden. Never a second heuristic: the builder stays the authority.
+ */
+export function isCircleLockAvailable(chainId: string, vaultAddressOverride?: string | null): boolean {
+  return circleVaultRefusal(chainId, vaultAddressOverride) === null;
 }

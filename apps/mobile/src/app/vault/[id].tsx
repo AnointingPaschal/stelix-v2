@@ -93,7 +93,7 @@ export default function LockDetail() {
           </Pressable>
           <Text style={styles.title}>Lock not found</Text>
           <Text style={styles.missingBody}>This lock is no longer in your vault.</Text>
-          <Btn label="Back to Vault" onPress={() => router.replace('/(tabs)/vault')} />
+          <Btn label="Back to Vault" onPress={() => router.replace('/vault')} />
         </View>
         <BottomNav />
       </View>

@@ -4,6 +4,7 @@ import * as path from 'path';
 import { EXPLORER_API_KEY_STORAGE_KEY, fetchHistory, fetchRpcLogHistory, filterHistory, getExplorerApiKeyAsync, HISTORY_CACHE_TTL_MS, historyRowStatus, isDustOrSpam, localTxToTxRecord, mergeHistoryTxs, resolveHistorySettings, type TxRecord } from '../history';
 import { clearAllLocalHistory, recordLocalTx, type LocalTxRecord, type NewLocalTx } from '../localHistory';
 import { kvDelete, kvSet } from '../storage';
+import { getChain } from '../chains';
 
 // The kv store is shared across tests in this file (in-memory map in
 // Jest): every test starts from an empty local ledger, so fetchHistory
@@ -494,24 +495,244 @@ describe('fetchHistory merges the local ledger (Phase B integration)', () => {
     expect(res.notice ?? '').not.toMatch(/blockscout|api key|rpc|explorer/i);
   });
 
-  it('tokenAddresses are passed to the log scan, so an imported token transfer is visible', async () => {
+  it('the log scan is wallet-centric: topic-filtered by the wallet with no contract filter, so a burned-token transfer is visible', async () => {
+    // The old scan filtered eth_getLogs by the wallet's CURRENT token
+    // contracts, so a transfer of a token the wallet no longer holds
+    // (burned, sold out, never imported) was invisible. The scan now
+    // asks for every Transfer FROM or TO the wallet, for any token.
     const STX = '0x430e57ed7487d606b2ABe1ca08aa3D6d62141ad9';
     const ME2 = '0xfb1aaa0000000000000000000000000000007b0b';
-    const seenAddresses: string[][] = [];
+    const pad = (a: string) => `0x${'0'.repeat(24)}${a.slice(2).toLowerCase()}`;
+    const DEAD = '0x000000000000000000000000000000000000dEaD';
+    const abiString = (s: string) => {
+      const data = Buffer.from(s, 'utf8').toString('hex');
+      return `0x${'0'.repeat(62)}20${'0'.repeat(62)}${s.length.toString(16).padStart(2, '0')}${data}${'0'.repeat((32 - s.length) * 2)}`;
+    };
+    // A real-shaped burn: 1,000,000 STX from the wallet to the dead
+    // address. The caller passes NO tokenAddresses at all — the row
+    // must still be found.
+    const burnLog = {
+      address: STX,
+      blockNumber: '0xf0',
+      data: '0x00000000000000000000000000000000000000000000d3c21bcecceda1000000',
+      transactionHash: '0xburn1',
+      logIndex: '0x0',
+      topics: [
+        '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+        pad(ME2),
+        pad(DEAD),
+      ],
+    };
+    const seenParams: { address?: string[]; topics?: unknown[] }[] = [];
     const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
     global.fetch = jest.fn(async (_url: string, init?: { body?: string }) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: { address?: string[] }[] };
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+        params?: { address?: string[]; topics?: unknown[]; data?: string }[];
+      };
       if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100' });
       if (body.method === 'eth_getLogs') {
-        seenAddresses.push(body.params?.[0]?.address ?? []);
-        return ok({ jsonrpc: '2.0', id: 1, result: [] });
+        seenParams.push(body.params?.[0] ?? {});
+        const topics = body.params?.[0]?.topics ?? [];
+        // A faithful node: the FROM query returns the burn, the TO
+        // query does not (its topics[2] is the dead address, not ME2).
+        return ok({ jsonrpc: '2.0', id: 1, result: topics[1] === pad(ME2) ? [burnLog] : [] });
+      }
+      if (body.method === 'eth_call') {
+        const data = body.params?.[0]?.data ?? '';
+        if (data.startsWith('0x95d89b41')) return ok({ jsonrpc: '2.0', id: 1, result: abiString('STX') });
+        if (data.startsWith('0x313ce567')) return ok({ jsonrpc: '2.0', id: 1, result: `0x${'0'.repeat(62)}12` });
+      }
+      if (body.method === 'eth_getBlockByNumber') {
+        return ok({ jsonrpc: '2.0', id: 1, result: { timestamp: '0x69000000' } });
       }
       throw new Error(`unexpected RPC call: ${body.method}`);
     }) as unknown as typeof fetch;
-    const res = await fetchHistory('bnb', ME2, { tokenAddresses: [STX] });
+    const res = await fetchHistory('bnb', ME2, { tokenAddresses: [] });
     expect(res.status).toBe('ok');
-    expect(seenAddresses.length).toBeGreaterThan(0);
-    expect(seenAddresses[0]).toContain(STX.toLowerCase());
+    expect(res.txs).toHaveLength(1);
+    expect(res.txs[0].token).toBe('STX');
+    expect(res.txs[0].kind).toBe('sent');
+    expect(res.txs[0].amount).toBe(1000000);
+    expect(res.txs[0].counterparty).toBe(DEAD.toLowerCase());
+    expect(res.txs[0].tokenAddress).toBe(STX.toLowerCase());
+    // Every log query was topic-filtered by the wallet, with NO
+    // contract-address filter — that is what makes the burned token
+    // visible.
+    expect(seenParams.length).toBeGreaterThan(0);
+    for (const p of seenParams) {
+      expect(p.address).toBeUndefined();
+      const topics = (p.topics ?? []) as unknown[];
+      expect(topics[0]).toBe('0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef');
+      expect(topics[1] === pad(ME2) || topics[2] === pad(ME2)).toBe(true);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Real Arc Mainnet activity, wallet 0xCca907…F383 (the user's).     */
+/* Fixtures are REAL Transfer logs observed live 2026-11-29 via      */
+/* eth_getLogs on https://rpc.mainnet.arc.io — not invented:         */
+/*  - the Nov 28 old-STX burn: 1,000,000 old STX to the dead        */
+/*    address, tx 0xba9d…cc0d6, block 33635091 (155,697 blocks back  */
+/*    — beyond the old scan's 120,000-block cap, which is why the    */
+/*    History tab was empty);                                       */
+/*  - the 1B live-STX mint to the wallet, tx 0x7fa6…5a9ac, block     */
+/*    33630760;                                                      */
+/*  - the 1M old-STX mint to the wallet, tx 0x6382…39a9, block       */
+/*    33472008 (318,780 blocks back).                               */
+/* Blockscout is mocked as challenged (403), as the live explorer    */
+/* is, so the test exercises the log-scan fallback end to end.       */
+/* ------------------------------------------------------------------ */
+
+describe('real Arc Mainnet history (Nov 2026 fixtures, wallet 0xCca907…F383)', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  const ME_REAL = '0xCca907AE079DB7638A4d2D3e82defaea5FBDF383';
+  const OLD_STX = '0xC4d720e630d8aeC1F0718a1d30Ab0e5A802F74e7';
+  const LIVE_STX = '0x430e57ed7487d606b2ABe1ca08aa3D6d62141ad9';
+  const DEAD = '0x000000000000000000000000000000000000dEaD';
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  const LATEST = 33790788; // eth_blockNumber at observation time
+  const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const pad = (a: string) => `0x${'0'.repeat(24)}${a.slice(2).toLowerCase()}`;
+  const abiString = (s: string) => {
+    const data = Buffer.from(s, 'utf8').toString('hex');
+    return `0x${'0'.repeat(62)}20${'0'.repeat(62)}${s.length.toString(16).padStart(2, '0')}${data}${'0'.repeat((32 - s.length) * 2)}`;
+  };
+  const hexBlock = (n: number) => `0x${n.toString(16)}`;
+
+  // [token, tx hash, block, logIndex, data, from, to, timestamp]
+  const FIXTURES: [string, string, number, string, string, string, string, number][] = [
+    [
+      OLD_STX,
+      '0xba9d2048f546c5e360428b0df5a93ae85fdb26dbb89920857b48237f180cc0d6',
+      33635091,
+      '0x2',
+      '0x00000000000000000000000000000000000000000000d3c21bcecceda1000000',
+      ME_REAL,
+      DEAD,
+      1795893672, // Sat Nov 28 19:21:12 UTC 2026
+    ],
+    [
+      LIVE_STX,
+      '0x7fa6d609b797368875f6081ee052f03c1ff3d312436741b9a88b4e2feda5a9ac',
+      33630760,
+      '0x29',
+      '0x0000000000000000000000000000000000000000033b2e3c9fd0803ce8000000',
+      ZERO,
+      ME_REAL,
+      1795891478, // Sat Nov 28 18:44:38 UTC 2026
+    ],
+    [
+      OLD_STX,
+      '0x6382e400a10cf91cfd67e9e57dbe1bb81fb1c7135ee678a82d409fa2c82f39a9',
+      33472008,
+      '0x3',
+      '0x00000000000000000000000000000000000000000000d3c21bcecceda1000000',
+      ZERO,
+      ME_REAL,
+      1795811063, // Fri Nov 27 20:24:23 UTC 2026
+    ],
+  ];
+
+  function mockArcRpc() {
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+    let minFromBlock = Number.POSITIVE_INFINITY;
+    const fetchMock = jest.fn(async (_url: string, init?: { body?: string }) => {
+      if (!init?.body) {
+        // Blockscout challenged, as the live explorer is.
+        return { ok: false, status: 403, json: async () => ({}) } as Response;
+      }
+      const body = JSON.parse(String(init.body)) as {
+        method?: string;
+        params?: { fromBlock?: string; toBlock?: string; topics?: unknown[]; to?: string; data?: string }[];
+      };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: hexBlock(LATEST) });
+      if (body.method === 'eth_getLogs') {
+        const p = body.params?.[0] ?? {};
+        const fromBlock = parseInt(p.fromBlock ?? '0x0', 16);
+        const toBlock = parseInt(p.toBlock ?? '0x0', 16);
+        minFromBlock = Math.min(minFromBlock, fromBlock);
+        const topics = (p.topics ?? []) as unknown[];
+        const logs = FIXTURES.filter(([, , block]) => block >= fromBlock && block <= toBlock).map(
+          ([token, hash, block, logIndex, data, from, to]) => ({
+            address: token,
+            blockNumber: hexBlock(block),
+            data,
+            transactionHash: hash,
+            logIndex,
+            topics: [TRANSFER, pad(from), pad(to)],
+          }),
+        ).filter((log) => {
+          // A faithful node: the FROM query only returns logs whose
+          // topics[1] is the wallet; the TO query only topics[2].
+          if (topics[1] === pad(ME_REAL)) return log.topics[1] === pad(ME_REAL);
+          if (topics[2] === pad(ME_REAL)) return log.topics[2] === pad(ME_REAL);
+          return false;
+        });
+        return ok({ jsonrpc: '2.0', id: 1, result: logs });
+      }
+      if (body.method === 'eth_call') {
+        const data = body.params?.[0]?.data ?? '';
+        if (data.startsWith('0x95d89b41')) return ok({ jsonrpc: '2.0', id: 1, result: abiString('STX') });
+        if (data.startsWith('0x313ce567')) return ok({ jsonrpc: '2.0', id: 1, result: `0x${'0'.repeat(62)}12` });
+      }
+      if (body.method === 'eth_getBlockByNumber') {
+        const block = parseInt(body.params?.[0] as string, 16);
+        const ts = FIXTURES.find(([, , b]) => b === block)?.[7] ?? 0;
+        return ok({ jsonrpc: '2.0', id: 1, result: { timestamp: hexBlock(ts) } });
+      }
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return { getMinFromBlock: () => minFromBlock };
+  }
+
+  it('Blockscout challenged + log scan: the Nov 28 burn and both mints appear, newest first', async () => {
+    await kvDelete(`stelix_history_cache_v1:arc-mainnet:${ME_REAL.toLowerCase()}`);
+    const { getMinFromBlock } = mockArcRpc();
+    const res = await fetchHistory('arc-mainnet', ME_REAL);
+    expect(res.status).toBe('ok');
+    expect(res.error).toBeNull();
+    expect(res.txs).toHaveLength(3);
+    const [burn, liveMint, oldMint] = res.txs;
+    expect(burn.hash).toBe('0xba9d2048f546c5e360428b0df5a93ae85fdb26dbb89920857b48237f180cc0d6');
+    expect(burn.kind).toBe('sent');
+    expect(burn.token).toBe('STX');
+    expect(burn.amount).toBe(1000000);
+    expect(burn.counterparty).toBe(DEAD.toLowerCase());
+    expect(burn.tokenAddress).toBe(OLD_STX.toLowerCase());
+    expect(burn.at).toBe(1795893672 * 1000);
+    expect(liveMint.hash).toBe('0x7fa6d609b797368875f6081ee052f03c1ff3d312436741b9a88b4e2feda5a9ac');
+    expect(liveMint.kind).toBe('received');
+    expect(liveMint.amount).toBe(1000000000);
+    expect(liveMint.tokenAddress).toBe(LIVE_STX.toLowerCase());
+    expect(oldMint.hash).toBe('0x6382e400a10cf91cfd67e9e57dbe1bb81fb1c7135ee678a82d409fa2c82f39a9');
+    expect(oldMint.kind).toBe('received');
+    expect(oldMint.amount).toBe(1000000);
+    // The scan reached the old mint, 318,780 blocks back — far past
+    // the old 120,000-block cap that made this History empty.
+    expect(getMinFromBlock()).toBeLessThanOrEqual(33472008);
+    // Blockscout failed, so the partial-load note stays even though
+    // the scan succeeded.
+    expect(res.notice).toMatch(/could not be loaded/i);
+  });
+
+  it('the burn is found even though the burned token is in no token list (registry deleted, balance zero)', async () => {
+    await kvDelete(`stelix_history_cache_v1:arc-mainnet:${ME_REAL.toLowerCase()}`);
+    mockArcRpc();
+    // No tokenAddresses at all — the old scan would have found
+    // nothing; the wallet-centric scan finds the burn anyway.
+    const txs = await fetchRpcLogHistory(getChain('arc-mainnet'), ME_REAL, {
+      tokenAddresses: [],
+    });
+    expect(txs.map((t) => t.hash)).toContain(
+      '0xba9d2048f546c5e360428b0df5a93ae85fdb26dbb89920857b48237f180cc0d6',
+    );
   });
 });
 

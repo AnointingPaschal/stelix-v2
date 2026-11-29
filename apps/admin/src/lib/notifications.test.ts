@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHAIN_TARGET_CAVEAT,
+  NOTIFICATION_TEMPLATES,
   PUSH_BODY_MAX,
   PUSH_TITLE_MAX,
   countTargetDevices,
@@ -84,5 +85,32 @@ describe('shortenWalletAddress / targetLabel', () => {
     expect(targetLabel('wallet', WALLET)).toBe('Wallet 0xcca9…f383')
     expect(targetLabel('chain', 'arc-mainnet', 'Arc Mainnet')).toBe('Chain: Arc Mainnet')
     expect(targetLabel('chain', 'arc-mainnet')).toBe('Chain arc-mainnet')
+  })
+})
+
+describe('NOTIFICATION_TEMPLATES', () => {
+  it('ships the eight built-in templates, in order', () => {
+    expect(NOTIFICATION_TEMPLATES.map((t) => t.label)).toEqual([
+      'New update available',
+      'Your lock hit its target',
+      'Your lock matured',
+      'Price alert',
+      'Welcome to Stelix',
+      'Maintenance notice',
+      'Token sale is live',
+      'Test notification',
+    ])
+    expect(new Set(NOTIFICATION_TEMPLATES.map((t) => t.id)).size).toBe(NOTIFICATION_TEMPLATES.length)
+  })
+
+  it('every template fills a valid draft — title and body within the maxima', () => {
+    for (const t of NOTIFICATION_TEMPLATES) {
+      expect(t.title.length).toBeGreaterThan(0)
+      expect(t.title.length).toBeLessThanOrEqual(PUSH_TITLE_MAX)
+      expect(t.body.length).toBeGreaterThan(0)
+      expect(t.body.length).toBeLessThanOrEqual(PUSH_BODY_MAX)
+      // Tapping a template must produce a draft the compose form accepts.
+      expect(validateNotificationDraft(t.title, t.body, 'all')).toBeNull()
+    }
   })
 })

@@ -224,6 +224,31 @@ export async function listLocalTxsForChain(chain: string): Promise<LocalTxRecord
   return out;
 }
 
+/**
+ * Recent CCTP / bridge transfers from the local ledger, newest first,
+ * across every chain and wallet on this device, deduped by hash.
+ * Only what the app itself recorded (type 'bridge' — the burn leg and
+ * the collect leg of a CCTP transfer) is ever returned; nothing is
+ * invented, and an empty ledger returns an empty list. Used by the
+ * Bridge screen's "Recent bridge transfers" section.
+ */
+export async function listRecentBridgeTxs(limit = 5): Promise<LocalTxRecord[]> {
+  const scopes = await readScopeIndex();
+  const seen = new Set<string>();
+  const out: LocalTxRecord[] = [];
+  for (const s of scopes) {
+    for (const tx of await listLocalTxs(s.wallet, s.chain)) {
+      if (tx.type !== 'bridge') continue;
+      const key = normalizeHash(tx.hash);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(tx);
+    }
+  }
+  out.sort((a, b) => b.timestamp - a.timestamp);
+  return out.slice(0, Math.max(0, limit));
+}
+
 /** Every pending record across all wallets/chains that have local history. */
 export async function listAllPendingLocalTxs(): Promise<LocalTxRecord[]> {
   const scopes = await readScopeIndex();

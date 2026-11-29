@@ -50,3 +50,29 @@ describe('lock flow is inline on the token detail screen', () => {
     expect(t).not.toContain('/vault/create');
   });
 });
+
+describe('Circle wallet: lock UI hides when the Circle lock path is unavailable', () => {
+  it('the token detail screen gates the Create Discipline card on the Circle availability predicate', () => {
+    const t = read('app/token/[symbol].tsx');
+    expect(t).toContain("import { isCircleLockAvailable } from '../../lib/circleVault';");
+    expect(t).toMatch(
+      /const circleLockUnavailable =\s*useCircleLock && !isCircleLockAvailable\(activeChain\.id, activeChain\.vaultContract\)/,
+    );
+    expect(t).toContain('{circleLockUnavailable ? null : (');
+    expect(t).toContain('Create Discipline');
+  });
+
+  it('the floating Lock action hides with the card, but View Lock for an existing lock stays', () => {
+    const t = read('app/token/[symbol].tsx');
+    expect(t).toMatch(/\{activeLock \|\| !circleLockUnavailable \? \(/);
+    expect(t).toContain("label={activeLock ? 'View Lock' : 'Lock'}");
+  });
+
+  it('the custodial lock flow is untouched: the card and its not-deployed note still render for it', () => {
+    const t = read('app/token/[symbol].tsx');
+    expect(t).toContain('Create Discipline');
+    expect(t).toContain('{!vaultStatus.deployed ? (');
+    expect(t).toContain('Review & Lock');
+    expect(t).toContain('createLockOnChain(');
+  });
+});

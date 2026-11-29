@@ -7,7 +7,8 @@ import source from '../../contracts/StelixVault.sol?raw'
 // Minimal in-memory D1 stub: implements the subset of SQL the Worker uses
 // (equality WHERE, ORDER BY id/version/created_at/started_at DESC, LIMIT,
 // INSERT / UPDATE / DELETE, COUNT(*) and MAX(version) aggregates, the
-// two upserts the Worker performs, and PRAGMA table_info(tokens) for the
+// upserts the Worker performs (login attempts, keeper state, admin auth,
+// admin settings, api_keys), and PRAGMA table_info(tokens) for the
 // token display-column checks). It is a test double, not production code.
 // ---------------------------------------------------------------------------
 type Row = Record<string, unknown>
@@ -111,6 +112,24 @@ class FakeD1 {
       return undefined
     }
     // Upserts used by the Worker.
+    if (/INTO\s+api_keys/i.test(sql)) {
+      // INSERT ... ON CONFLICT(name) DO UPDATE: saving the same name
+      // replaces the value in place (the API Keys Edit flow) — one row
+      // per name, never a duplicate.
+      const name = String(params[0])
+      const rows = this.rows('api_keys')
+      const existing = rows.find((r) => r.name === name)
+      if (existing) {
+        existing.hint = params[1]
+        existing.value = params[2]
+        existing.updated_by = params[3]
+        existing.updated_at = new Date().toISOString()
+        return existing.id as number
+      }
+      const id = this.nextId('api_keys')
+      rows.push({ id, name, hint: params[1], value: params[2], updated_by: params[3], updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
+      return id
+    }
     if (/INTO\s+login_attempts/i.test(sql)) {
       const ip = String(params[0])
       const rows = this.rows('login_attempts')
@@ -242,7 +261,7 @@ const authed = (token: string) => ({ Cookie: `stelix_admin=${token}` })
 async function call(
   env: Env,
   path: string,
-  opts: { method?: string; token?: string; body?: unknown } = {},
+  opts: { method?: string; token?: string; body?: unknown; headers?: Record<string, string> } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const r = await worker.fetch(
     new Request(`https://admin.test${path}`, {
@@ -250,6 +269,7 @@ async function call(
       headers: {
         'content-type': 'application/json',
         ...(opts.token ? authed(opts.token) : {}),
+        ...(opts.headers ?? {}),
       },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     }),
@@ -517,6 +537,79 @@ describe('Worker API (live endpoints, no sample data)', () => {
     expect(sync.body.version).toBe(1)
   })
 
+  it('releases: PATCH edits a release in place, DELETE removes it, and deleting the live release falls back to "no release" in sync', async () => {
+    const pub1 = await call(env, '/api/admin/releases', { method: 'POST', token, body: { version: '2.1.0', notes: 'Faster locks.', url: 'https://example.com/stelix-2.1.0.apk', force: true } })
+    expect(pub1.status).toBe(201)
+    const id1 = pub1.body.id as number
+    const pub2 = await call(env, '/api/admin/releases', { method: 'POST', token, body: { version: '2.2.0', notes: 'New chart.', url: 'https://example.com/stelix-2.2.0.apk', force: false } })
+    expect(pub2.status).toBe(201)
+    const id2 = pub2.body.id as number
+    // Sync serves the newest (2.2.0) as the live release.
+    const syncLive = await call(env, '/api/sync')
+    expect((syncLive.body.appUpdate as { version: string }).version).toBe('2.2.0')
+    // PATCH: update in place — version, notes, url and force all change.
+    const edit = await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', token, body: { version: '2.2.1', notes: 'Fixed chart.', url: 'https://example.com/stelix-2.2.1.apk', force: true } })
+    expect(edit.status).toBe(200)
+    const list = await call(env, '/api/admin/releases', { token })
+    const edited = (list.body.releases as { id: number; version: string; notes: string; url: string; force: number }[]).find((r) => r.id === id2)
+    expect(edited).toEqual(expect.objectContaining({ version: '2.2.1', notes: 'Fixed chart.', url: 'https://example.com/stelix-2.2.1.apk', force: 1 }))
+    expect((list.body.releases as unknown[]).length).toBe(2) // edit never adds a row
+    const syncEdited = await call(env, '/api/sync')
+    expect(syncEdited.body.appUpdate).toEqual({ version: '2.2.1', notes: 'Fixed chart.', url: 'https://example.com/stelix-2.2.1.apk', force: true })
+    // PATCH validation mirrors publish: bad version / URL / force rejected, nothing changes.
+    expect((await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', token, body: { version: '2.2' } })).status).toBe(400)
+    expect((await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', token, body: { url: 'ftp://example.com/x.apk' } })).status).toBe(400)
+    expect((await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', token, body: { force: 'yes' } })).status).toBe(400)
+    expect((await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', token, body: {} })).status).toBe(400)
+    expect((await call(env, '/api/admin/releases/999999', { method: 'PATCH', token, body: { version: '9.9.9' } })).status).toBe(404)
+    expect((await call(env, `/api/admin/releases/${id2}`, { method: 'PATCH', body: { version: '9.9.9' } })).status).toBe(401)
+    // DELETE the live release: the older one becomes live — no stale version served.
+    const delLive = await call(env, `/api/admin/releases/${id2}`, { method: 'DELETE', token })
+    expect(delLive.status).toBe(200)
+    const syncFallback = await call(env, '/api/sync')
+    expect(syncFallback.body.appUpdate).toEqual({ version: '2.1.0', notes: 'Faster locks.', url: 'https://example.com/stelix-2.1.0.apk', force: true })
+    // DELETE the last release: sync falls back cleanly to "no release".
+    const delLast = await call(env, `/api/admin/releases/${id1}`, { method: 'DELETE', token })
+    expect(delLast.status).toBe(200)
+    const syncEmpty = await call(env, '/api/sync')
+    expect(syncEmpty.body.appUpdate).toBeNull()
+    const listEmpty = await call(env, '/api/admin/releases', { token })
+    expect((listEmpty.body.releases as unknown[]).length).toBe(0)
+    expect((await call(env, '/api/admin/releases/999999', { method: 'DELETE', token })).status).toBe(404)
+    expect((await call(env, `/api/admin/releases/${id1}`, { method: 'DELETE' })).status).toBe(401)
+  })
+
+  it('api keys: save, replace-by-name, list never reveals a value', async () => {
+    // No CONFIG_SIGNING_SECRET in this env? It is set in beforeEach —
+    // the save must succeed, and the list must carry only name + hint.
+    const save = await call(env, '/api/admin/api-keys', { method: 'POST', token, body: { name: 'circle', value: 'sk_live_FIRST_VALUE_aaaaaaaaaaaaaaaa' } })
+    expect(save.status).toBe(201)
+    expect(save.body.hint).toBeTruthy()
+    const list = await call(env, '/api/admin/api-keys', { token })
+    const rows = list.body.keys as { id: number; name: string; hint: string }[]
+    expect(rows.length).toBe(1)
+    expect(rows[0].name).toBe('circle')
+    expect(JSON.stringify(list.body)).not.toContain('FIRST_VALUE')
+    expect(JSON.stringify(list.body)).not.toContain('sk_live')
+    // Edit = save the same name with a new value: it replaces in place
+    // (same row, no duplicate) and the old value is gone.
+    const replace = await call(env, '/api/admin/api-keys', { method: 'POST', token, body: { name: 'circle', value: 'sk_live_SECOND_VALUE_bbbbbbbbbbbbbbbb' } })
+    expect(replace.status).toBe(201)
+    expect(replace.body.hint).not.toBe(save.body.hint)
+    const list2 = await call(env, '/api/admin/api-keys', { token })
+    const rows2 = list2.body.keys as { id: number; name: string; hint: string }[]
+    expect(rows2.length).toBe(1)
+    expect(rows2[0].id).toBe(rows[0].id)
+    expect(JSON.stringify(list2.body)).not.toContain('FIRST_VALUE')
+    expect(JSON.stringify(list2.body)).not.toContain('SECOND_VALUE')
+    // Validation + auth still hold on the save path.
+    expect((await call(env, '/api/admin/api-keys', { method: 'POST', token, body: { name: 'bad name!', value: 'x' } })).status).toBe(400)
+    expect((await call(env, '/api/admin/api-keys', { method: 'POST', body: { name: 'circle', value: 'x' } })).status).toBe(401)
+    const del = await call(env, `/api/admin/api-keys?id=${rows2[0].id}`, { method: 'DELETE', token })
+    expect(del.status).toBe(200)
+    expect(((await call(env, '/api/admin/api-keys', { token })).body.keys as unknown[]).length).toBe(0)
+  })
+
   it('history settings: defaults in /api/sync, round-trip through the admin, invalid values rejected, clear returns null', async () => {
     // Defaults before anything is saved: no wallet, no custom RPC,
     // cache on, both sources — with the exact sync field names/types.
@@ -596,6 +689,41 @@ describe('Worker API (live endpoints, no sample data)', () => {
     expect(syncCleared.body.smcDaoWallet).toBeNull()
     expect(syncCleared.body.historyRpcEndpoint).toBeNull()
     expect((db.tables.admin_settings as { key: string }[]).some((r) => r.key === 'smc_dao_wallet')).toBe(false)
+  })
+
+  it('USYC yield gate (Item 5): off by default in /api/sync, round-trips through the admin, invalid values rejected', async () => {
+    // Default before anything is saved: the section is off.
+    const before = await call(env, '/api/sync')
+    expect(before.body.circleUsycYieldEnabled).toBe(false)
+    expect(typeof before.body.circleUsycYieldEnabled).toBe('boolean')
+    const adminBefore = await call(env, '/api/admin/circle-usyc-yield', { token })
+    expect(adminBefore.status).toBe(200)
+    expect(adminBefore.body.enabled).toBe(false)
+    const noAuth = await call(env, '/api/admin/circle-usyc-yield', { method: 'POST', body: { enabled: true } })
+    expect(noAuth.status).toBe(401)
+
+    // An invalid value is rejected and changes nothing.
+    const bad = await call(env, '/api/admin/circle-usyc-yield', { method: 'POST', token, body: { enabled: 'yes' } })
+    expect(bad.status).toBe(400)
+    expect(String(bad.body.error)).toMatch(/enabled must be true or false/)
+    const syncUnchanged = await call(env, '/api/sync')
+    expect(syncUnchanged.body.circleUsycYieldEnabled).toBe(false)
+
+    // Switching on round-trips into /api/sync and bumps the version.
+    const versionBefore = syncUnchanged.body.version as number
+    const saved = await call(env, '/api/admin/circle-usyc-yield', { method: 'POST', token, body: { enabled: true } })
+    expect(saved.status).toBe(200)
+    expect(saved.body.enabled).toBe(true)
+    const sync = await call(env, '/api/sync')
+    expect(sync.body.version).toBe(versionBefore + 1)
+    expect(sync.body.circleUsycYieldEnabled).toBe(true)
+    expect((db.tables.admin_settings as { key: string; value: string }[]).find((r) => r.key === 'circle_usyc_yield_enabled')?.value).toBe('1')
+
+    // Switching off again serves false.
+    const off = await call(env, '/api/admin/circle-usyc-yield', { method: 'POST', token, body: { enabled: false } })
+    expect(off.status).toBe(200)
+    expect(off.body.enabled).toBe(false)
+    expect((await call(env, '/api/sync')).body.circleUsycYieldEnabled).toBe(false)
   })
 
   it('config: publishes a signed config and the public feed verifies the signature', async () => {
@@ -1290,9 +1418,15 @@ describe('Worker API (live endpoints, no sample data)', () => {
   })
 
   // ---- Circle User-Controlled Wallets (Arc only, EOA first) ----
-  it('circle: unauthenticated calls are rejected', async () => {
-    const noAuth = await call(env, '/api/circle/config')
-    expect(noAuth.status).toBe(401)
+  // The /api/circle/* routes are PUBLIC to the mobile wallet (no admin
+  // session): they are keyed by the device's UUID userId. Only the
+  // admin Circle settings route still needs a session.
+  it('circle: mobile routes are public (no admin session), admin Circle settings still need one', async () => {
+    const cfg = await call(env, '/api/circle/config')
+    expect(cfg.status).toBe(200)
+    expect(cfg.body.configured).toBe(false)
+    const noAuthAdmin = await call(env, '/api/admin/circle-config', { method: 'POST', body: { appId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' } })
+    expect(noAuthAdmin.status).toBe(401)
   })
 
   it('circle: challenge validation rejects a non-Arc blockchain before any Circle call', async () => {
@@ -1311,8 +1445,8 @@ describe('Worker API (live endpoints, no sample data)', () => {
       },
     })
     expect(res.status).toBe(400)
-    expect(String(res.body.error)).toMatch(/not a registered StelixVault/)
-    expect(res.body.code).toBe('vault_not_registered')
+    expect(String(res.body.error)).toMatch(/not an allowed Circle contract call/)
+    expect(res.body.code).toBe('contract_not_allowed')
   })
 
   it('circle: missing CIRCLE_API_KEY is an honest 503, and config reports unconfigured', async () => {
@@ -1400,6 +1534,99 @@ describe('Worker API (live endpoints, no sample data)', () => {
     expect(missing.status).toBe(404)
   })
 
+  it('circle: session mints a fresh userToken + encryptionKey for the mapped user — and only for them', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === 'https://api.circle.com/v1/w3s/users/token') {
+        return new Response(JSON.stringify({ data: { userToken: 'session-token-abc', encryptionKey: 'session-key-abc' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ code: 404, message: 'not found' }), { status: 404 })
+    }) as unknown as typeof fetch
+    // Unknown userId: 404 before any Circle call, no session minted.
+    const missing = await call(env, '/api/circle/session', { method: 'POST', body: { userId: 'nope-user' } })
+    expect(missing.status).toBe(404)
+    expect(String(missing.body.error)).toMatch(/No Circle user is registered/)
+    // Mapped user: the session is returned, with no admin session needed.
+    db.tables.circle_users = [{ id: 1, user_id: 'stelix-user-1', circle_user_id: 'circle-user-uuid', email: null, created_by: 'circle-mobile' }]
+    const session = await call(env, '/api/circle/session', { method: 'POST', body: { userId: 'stelix-user-1' } })
+    expect(session.status).toBe(200)
+    expect(session.body.userId).toBe('stelix-user-1')
+    expect(session.body.userToken).toBe('session-token-abc')
+    expect(session.body.encryptionKey).toBe('session-key-abc')
+  })
+
+  it('circle: session refuses honestly with no API key', async () => {
+    db.tables.circle_users = [{ id: 1, user_id: 'stelix-user-1', circle_user_id: 'circle-user-uuid', email: null, created_by: 'circle-mobile' }]
+    const res = await call(env, '/api/circle/session', { method: 'POST', body: { userId: 'stelix-user-1' } })
+    expect(res.status).toBe(503)
+    expect(String(res.body.error)).toMatch(/CIRCLE_API_KEY is not set/)
+  })
+
+  it('circle: Gateway deposit path is allowlisted, signTypedData reaches Circle, random approves refuse', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    db.tables.circle_users = [{ id: 1, user_id: 'stelix-user-1', circle_user_id: 'circle-user-uuid', email: null, created_by: 'circle-mobile' }]
+    const seen: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      seen.push(url)
+      if (url === 'https://api.circle.com/v1/w3s/users/token') {
+        return new Response(JSON.stringify({ data: { userToken: 'tok', encryptionKey: 'key' } }), { status: 200 })
+      }
+      if (url === 'https://api.circle.com/v1/w3s/user/transactions/contractExecution') {
+        return new Response(JSON.stringify({ data: { challengeId: '33333333-4444-5555-6666-777777777777' } }), { status: 201 })
+      }
+      if (url === 'https://api.circle.com/v1/w3s/user/sign/typedData') {
+        return new Response(JSON.stringify({ data: { challengeId: '44444444-5555-6666-7777-888888888888' } }), { status: 201 })
+      }
+      return new Response(JSON.stringify({ code: 404, message: 'not found' }), { status: 404 })
+    }) as unknown as typeof fetch
+    const gatewayWallet = '0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE'
+    const usdc = '0x3600000000000000000000000000000000000000'
+    // Approve USDC -> GatewayWallet (deposit step 1).
+    const approve = await call(env, '/api/circle/challenges', {
+      method: 'POST', body: {
+        type: 'executeContract', userId: 'stelix-user-1', blockchain: 'ARC', walletId: 'wallet-1',
+        contractAddress: usdc, abiFunctionSignature: 'approve(address,uint256)',
+        abiParameters: [gatewayWallet, '1000000'], callData: '0x095ea7b3',
+      },
+    })
+    expect(approve.status).toBe(201)
+    expect(approve.body.challengeId).toBe('33333333-4444-5555-6666-777777777777')
+    // Deposit on the GatewayWallet (deposit step 2).
+    const deposit = await call(env, '/api/circle/challenges', {
+      method: 'POST', body: {
+        type: 'executeContract', userId: 'stelix-user-1', blockchain: 'ARC', walletId: 'wallet-1',
+        contractAddress: gatewayWallet, abiFunctionSignature: 'deposit(address,uint256)',
+        abiParameters: [usdc, '1000000'], callData: '0xabcdef',
+      },
+    })
+    expect(deposit.status).toBe(201)
+    // Approve to a random spender is refused before any Circle call.
+    const badApprove = await call(env, '/api/circle/challenges', {
+      method: 'POST', body: {
+        type: 'executeContract', userId: 'stelix-user-1', blockchain: 'ARC', walletId: 'wallet-1',
+        contractAddress: usdc, abiFunctionSignature: 'approve(address,uint256)',
+        abiParameters: ['0x7777777777777777777777777777777777777777', '1000000'], callData: '0x095ea7b3',
+      },
+    })
+    expect(badApprove.status).toBe(400)
+    expect(badApprove.body.code).toBe('contract_not_allowed')
+    // signTypedData reaches Circle's signing endpoint.
+    const typedData = JSON.stringify({
+      domain: { name: 'GatewayWallet', version: '1' },
+      types: {}, primaryType: 'BurnIntent', message: { maxFee: '1' },
+    })
+    const sign = await call(env, '/api/circle/challenges', {
+      method: 'POST', body: {
+        type: 'signTypedData', userId: 'stelix-user-1', blockchain: 'ARC', walletId: 'wallet-1', typedData,
+      },
+    })
+    expect(sign.status).toBe(201)
+    expect(sign.body.challengeId).toBe('44444444-5555-6666-7777-888888888888')
+    expect(seen).toContain('https://api.circle.com/v1/w3s/user/sign/typedData')
+  })
+
   it('circle: a Circle 4xx is surfaced honestly with its code and message', async () => {
     env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ code: 155106, message: 'User already exists.' }), { status: 400 })) as unknown as typeof fetch
@@ -1408,6 +1635,124 @@ describe('Worker API (live endpoints, no sample data)', () => {
     expect(res.body.code).toBe(155106)
     // The Worker follows the repo's `error`-field convention for failures.
     expect(String(res.body.error)).toMatch(/User already exists/)
+  })
+
+  it('circle: device-token endpoints mint the pair the SDK needs — social and email', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    const seen: { url: string; body: unknown }[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      seen.push({ url, body: JSON.parse(String(init?.body ?? '{}')) })
+      return new Response(JSON.stringify({ data: { deviceToken: 'device-token-abc', deviceEncryptionKey: 'device-key-abc' } }), { status: 200 })
+    }) as unknown as typeof fetch
+    const idempotencyKey = '11111111-2222-3333-4444-555555555555'
+    const social = await call(env, '/api/circle/device-token/social', { method: 'POST', body: { idempotencyKey, deviceId: 'device-1' } })
+    expect(social.status).toBe(200)
+    expect(social.body.data).toEqual({ deviceToken: 'device-token-abc', deviceEncryptionKey: 'device-key-abc' })
+    expect(seen[0].url).toBe('https://api.circle.com/v1/w3s/users/social/token')
+    expect(seen[0].body).toEqual({ idempotencyKey, deviceId: 'device-1' })
+    // The email call also triggers the OTP email at Circle, and the
+    // address is lowercased before it is sent.
+    const email = await call(env, '/api/circle/device-token/email', { method: 'POST', body: { idempotencyKey, deviceId: 'device-1', email: 'Test@Example.com' } })
+    expect(email.status).toBe(200)
+    expect(seen[1].url).toBe('https://api.circle.com/v1/w3s/users/email/token')
+    expect(seen[1].body).toEqual({ idempotencyKey, deviceId: 'device-1', email: 'test@example.com' })
+  })
+
+  it('circle: device-token endpoints validate input and refuse without an API key', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    const noDevice = await call(env, '/api/circle/device-token/social', { method: 'POST', body: { idempotencyKey: '11111111-2222-3333-4444-555555555555' } })
+    expect(noDevice.status).toBe(400)
+    const noEmail = await call(env, '/api/circle/device-token/email', { method: 'POST', body: { idempotencyKey: '11111111-2222-3333-4444-555555555555', deviceId: 'device-1' } })
+    expect(noEmail.status).toBe(400)
+    expect(String(noEmail.body.error)).toMatch(/valid email address/)
+    const badEmail = await call(env, '/api/circle/device-token/email', { method: 'POST', body: { idempotencyKey: '11111111-2222-3333-4444-555555555555', deviceId: 'device-1', email: 'nope' } })
+    expect(badEmail.status).toBe(400)
+    // No key: honest 503 before any Circle call.
+    delete env.CIRCLE_API_KEY
+    const noKey = await call(env, '/api/circle/device-token/social', { method: 'POST', body: { idempotencyKey: '11111111-2222-3333-4444-555555555555', deviceId: 'device-1' } })
+    expect(noKey.status).toBe(503)
+    expect(String(noKey.body.error)).toMatch(/CIRCLE_API_KEY is not set/)
+  })
+
+  it('circle: session refresh re-issues the login session, keeping the old refresh token when Circle sends none', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    const seen: { url: string; body: unknown }[] = []
+    let refreshBody: Record<string, unknown> = { userToken: 'new-token', encryptionKey: 'new-key' }
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) })
+      return new Response(JSON.stringify({ data: refreshBody }), { status: 200 })
+    }) as unknown as typeof fetch
+    const res = await call(env, '/api/circle/session/refresh', { method: 'POST', body: { userToken: 'old-token', refreshToken: 'old-refresh', deviceId: 'device-1' } })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ userToken: 'new-token', encryptionKey: 'new-key' })
+    expect(seen[0].url).toBe('https://api.circle.com/v1/w3s/users/token/refresh')
+    expect(seen[0].body).toEqual({ userToken: 'old-token', refreshToken: 'old-refresh', deviceId: 'device-1' })
+    // Rotated refresh token is returned when Circle sends one.
+    refreshBody = { userToken: 'new-token', encryptionKey: 'new-key', refreshToken: 'new-refresh' }
+    const rotated = await call(env, '/api/circle/session/refresh', { method: 'POST', body: { userToken: 'old-token', refreshToken: 'old-refresh' } })
+    expect(rotated.status).toBe(200)
+    expect(rotated.body.refreshToken).toBe('new-refresh')
+    // Missing fields: 400 before any Circle call.
+    const missing = await call(env, '/api/circle/session/refresh', { method: 'POST', body: { userToken: 'old-token' } })
+    expect(missing.status).toBe(400)
+  })
+
+  it('circle: login-token challenges + wallet listing need no userId mapping', async () => {
+    env.CIRCLE_API_KEY = 'TESTKEY:circle-test-key'
+    const seen: { url: string; headers: unknown }[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      seen.push({ url, headers: (init as { headers?: unknown } | undefined)?.headers })
+      if (url === 'https://api.circle.com/v1/w3s/user/wallets') {
+        return new Response(JSON.stringify({ data: { challengeId: '22222222-3333-4444-5555-666666666666' } }), { status: 201 })
+      }
+      if (url === 'https://api.circle.com/v1/w3s/wallets') {
+        return new Response(JSON.stringify({ data: { wallets: [{ id: 'wallet-1', blockchain: 'ARC', address: '0x1111111111111111111111111111111111111111' }] } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ code: 404, message: 'not found' }), { status: 404 })
+    }) as unknown as typeof fetch
+    // No circle_users row at all: the token path still creates the challenge.
+    const chal = await call(env, '/api/circle/challenges', {
+      method: 'POST',
+      body: { type: 'createWallet', userId: 'social:Google:social-uuid-1', userToken: 'login-user-token', blockchain: 'ARC' },
+    })
+    expect(chal.status).toBe(201)
+    expect(chal.body.challengeId).toBe('22222222-3333-4444-5555-666666666666')
+    // The users/token mint was never called — the login token was reused.
+    expect(seen.map((s) => s.url)).not.toContain('https://api.circle.com/v1/w3s/users/token')
+    // The challenge call carried the login token as X-User-Token.
+    expect(JSON.stringify(seen[0].headers)).toContain('login-user-token')
+    // Wallet listing by header, with no userId anywhere.
+    const wallets = await call(env, '/api/circle/wallets', { headers: { 'x-circle-user-token': 'login-user-token' } })
+    expect(wallets.status).toBe(200)
+    expect((wallets.body.wallets as unknown[]).length).toBe(1)
+    expect(seen.map((s) => s.url)).toContain('https://api.circle.com/v1/w3s/wallets')
+    // And the PIN path still 404s for an unmapped userId.
+    const missing = await call(env, '/api/circle/wallets?userId=nope-user', { token })
+    expect(missing.status).toBe(404)
+  })
+
+  it('circle: authMethods default to PIN-only in config, and the admin can save them', async () => {
+    const cfg = await call(env, '/api/circle/config')
+    expect(cfg.status).toBe(200)
+    expect(cfg.body.authMethods).toEqual({ pin: true, google: false, apple: false, facebook: false, emailOtp: false })
+    // Admin route still needs a session.
+    const noAuth = await call(env, '/api/admin/circle-auth', { method: 'POST', body: { google: true } })
+    expect(noAuth.status).toBe(401)
+    // A bad value is rejected.
+    const bad = await call(env, '/api/admin/circle-auth', { method: 'POST', token, body: { google: 'yes' } })
+    expect(bad.status).toBe(400)
+    // Save Google + email on; the config serves them back.
+    const saved = await call(env, '/api/admin/circle-auth', { method: 'POST', token, body: { google: true, emailOtp: true } })
+    expect(saved.status).toBe(200)
+    expect(saved.body.google).toBe(true)
+    expect(saved.body.emailOtp).toBe(true)
+    expect(saved.body.pin).toBe(true)
+    const cfg2 = await call(env, '/api/circle/config')
+    expect(cfg2.body.authMethods).toEqual({ pin: true, google: true, apple: false, facebook: false, emailOtp: true })
+    const log = await call(env, '/api/admin/audit', { token })
+    expect((log.body.audit as { action: string }[]).map((a) => a.action)).toContain('circle.auth_methods_set')
   })
 
   it('change-password: wrong current is 401, short new is 400, a good change works and kills the old session', async () => {

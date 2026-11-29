@@ -90,4 +90,13 @@ export interface LaunchContributionRow { id: number; launchId: number; contribut
  *  contractual — the wallet reads them by name from GET /api/sync, so
  *  never rename them. See src/lib/historySettings.ts. */
 export type { HistoryMode, HistorySettings } from './historySettings'
+/** Circle ARC token gate. The two field names are contractual — the
+ *  wallet reads them by name from GET /api/sync, so never rename them.
+ *  See src/lib/circleTokens.ts. */
+export type { CircleArcSettings } from './circleTokens'
+/** Circle USYC yield gate. The field name is contractual — the wallet
+ *  reads it by name from GET /api/sync, so never rename it.
+ *  See src/lib/circleTokens.ts. */
+export type { CircleUsycYieldSettings } from './circleTokens'
+export type { CircleAuthMethods } from './circle'
 export const SOLC_PINNED = '0.8.24'

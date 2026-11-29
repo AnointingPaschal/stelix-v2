@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, KeyRound, RefreshCw, ShieldCheck, Wallet, Wrench } from 'lucide-react'
+import { CheckCircle2, Coins, KeyRound, RefreshCw, ShieldCheck, Wallet, Wrench } from 'lucide-react'
+import { getAddress } from 'ethers'
 import { api, type CircleConfigStatus } from '../lib/api'
+import { CIRCLE_GAS_STATION } from '../lib/circle'
+import { validateCircleArcSettingsInput, validateCircleUsycYieldSettingsInput } from '../lib/circleTokens'
 import { LiveNote, PageHeader, SectionTitle } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
 
@@ -23,6 +26,23 @@ export default function Circle() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
+  // ARC token gate — the switch + the official ARC contract address.
+  // ARC has NOT launched yet: the wallet lists ARC only when the switch
+  // is on AND a valid address is saved here.
+  const [arcEnabled, setArcEnabled] = useState(false)
+  const [arcAddress, setArcAddress] = useState('')
+  const [arcBusy, setArcBusy] = useState(false)
+  // USYC yield gate (Item 5) — the single switch. On reveals the
+  // yield section in the Circle wallet; the section itself reports
+  // USYC as unavailable (no yield figure, no buy / redeem flow) —
+  // USYC is institutional-only and no allowlist check can be verified.
+  const [usycYieldEnabled, setUsycYieldEnabled] = useState(false)
+  const [usycYieldBusy, setUsycYieldBusy] = useState(false)
+  // Sign-in methods — the five flags that mirror Circle Console
+  // (PIN only until the admin enables more). The wallet renders only
+  // the methods switched on here.
+  const [authMethods, setAuthMethods] = useState({ pin: true, google: false, apple: false, facebook: false, emailOtp: false })
+  const [authBusy, setAuthBusy] = useState(false)
 
   const load = async (showTesting = false) => {
     setError('')
@@ -31,7 +51,21 @@ export default function Circle() {
       const s = await api.getCircleConfig()
       setStatus(s)
       if (s.appIdMasked) setAppId('')
+      if (s.authMethods) setAuthMethods(s.authMethods)
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not load Circle status.') }
+    try {
+      const arc = await api.getCircleArcSettings()
+      setArcEnabled(arc.enabled)
+      setArcAddress(arc.address ?? '')
+    } catch { /* ARC gate stays at its defaults until it loads. */ }
+    try {
+      const usycYield = await api.getCircleUsycYieldSettings()
+      setUsycYieldEnabled(usycYield.enabled)
+    } catch { /* USYC yield gate stays off until it loads. */ }
+    try {
+      const auth = await api.getCircleAuthMethods()
+      setAuthMethods(auth)
+    } catch { /* Sign-in methods stay at their defaults until they load. */ }
     setTesting(false)
   }
   useEffect(() => { load() }, [])
@@ -47,6 +81,72 @@ export default function Circle() {
       load()
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the App ID.') }
     setBusy(false)
+  }
+
+  const saveArc = async () => {
+    setError(''); setNotice('')
+    // EIP-55 checksum: getAddress accepts all-lower / all-upper input
+    // and returns the checksummed form; a mixed-case address with a bad
+    // checksum throws, so it is never saved.
+    let addr = arcAddress.trim()
+    if (addr !== '') {
+      try { addr = getAddress(addr) } catch {
+        setError('ARC contract address must be a valid checksummed 0x address (0x + 40 hex characters) — check it and try again, or leave it blank to clear it.')
+        return
+      }
+    }
+    const { settings, errors } = validateCircleArcSettingsInput({
+      enabled: arcEnabled,
+      address: addr === '' ? null : addr,
+    })
+    if (!settings) { setError(errors[0] ?? 'Could not save the ARC settings.'); return }
+    setArcBusy(true)
+    try {
+      const saved = await api.saveCircleArcSettings(settings)
+      setArcEnabled(saved.enabled)
+      setArcAddress(saved.address ?? '')
+      setNotice(
+        saved.enabled && saved.address
+          ? 'ARC is switched on — the wallet lists ARC in the Circle wallet on its next sync, within ~45s.'
+          : saved.address
+            ? 'ARC contract address saved, switch still off — the wallet does not list ARC until you switch it on.'
+            : 'ARC is off and no address is saved — the wallet does not list ARC.',
+      )
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the ARC settings.') }
+    setArcBusy(false)
+  }
+
+  const saveUsycYield = async () => {
+    setError(''); setNotice('')
+    const { settings, errors } = validateCircleUsycYieldSettingsInput({ enabled: usycYieldEnabled })
+    if (!settings) { setError(errors[0] ?? 'Could not save the USYC yield settings.'); return }
+    setUsycYieldBusy(true)
+    try {
+      const saved = await api.saveCircleUsycYieldSettings(settings)
+      setUsycYieldEnabled(saved.enabled)
+      setNotice(
+        saved.enabled
+          ? 'USYC yield section switched on — the Circle wallet shows the section on its next sync, within ~45s. The section reports USYC as unavailable: it shows no yield figure and offers no buy / redeem, because USYC is institutional-only and this wallet has not been confirmed approved for it.'
+          : 'USYC yield section switched off — the Circle wallet shows nothing new; the USYC row keeps its “not available yet” note.',
+      )
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the USYC yield settings.') }
+    setUsycYieldBusy(false)
+  }
+
+  const saveAuth = async () => {
+    setError(''); setNotice('')
+    setAuthBusy(true)
+    try {
+      const saved = await api.saveCircleAuthMethods(authMethods)
+      setAuthMethods(saved)
+      const on = (Object.keys(saved) as (keyof typeof saved)[]).filter((k) => saved[k])
+      setNotice(
+        on.length === 0
+          ? 'All sign-in methods are off — the wallet shows no Circle sign-in method until you switch one on.'
+          : `Sign-in methods saved — on: ${on.join(', ')}. The wallet picks them up within ~45s. Only switch a method on once it is enabled in Circle Console with its native setup in place.`,
+      )
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the sign-in methods.') }
+    setAuthBusy(false)
   }
 
   return (
@@ -100,15 +200,145 @@ export default function Circle() {
       </div>
 
       <div className="card">
+        <SectionTitle icon={<Coins />}>ARC token — not launched yet</SectionTitle>
+        <p className="muted">
+          ARC has not launched: Circle minted ARC at genesis but has not published a contract
+          address. The wallet lists ARC in the Circle wallet only when the switch below is on
+          AND a valid contract address is saved here. Until then ARC does not appear at all —
+          USDC, EURC, USYC and cirBTC are the default Circle tokens. When ARC launches, paste
+          the official ARC contract address from the Circle / Arc docs (never a guessed address)
+          and switch it on — the wallet picks it up on its next sync, within ~45s.
+        </p>
+        <label className="check-row">
+          <input type="checkbox" checked={arcEnabled} onChange={(e) => setArcEnabled(e.target.checked)} />
+          List ARC in the Circle wallet
+        </label>
+        <label>ARC contract address (0x — from the Circle / Arc docs at launch, blank = not set)</label>
+        <input
+          value={arcAddress}
+          onChange={(e) => setArcAddress(e.target.value)}
+          placeholder="0x… (blank = not set)"
+          autoComplete="off"
+        />
+        <p className="field-hint">
+          Current state: <b>{arcEnabled ? 'On' : 'Off'}</b>
+          {arcAddress ? ` — address saved (${arcAddress.slice(0, 10)}…${arcAddress.slice(-4)})` : ' — no address saved'}.
+          Switching on with no address saved does nothing in the wallet: ARC stays unlisted
+          until a valid address is saved.
+        </p>
+        <button className="btn mint block" onClick={saveArc} disabled={arcBusy}>
+          <Coins />{arcBusy ? 'Saving…' : 'Save ARC settings'}
+        </button>
+      </div>
+
+      <div className="card">
+        <SectionTitle icon={<Coins />}>USYC yield — eligible institutions only</SectionTitle>
+        <p className="muted">
+          USYC is shares in the Hashnote International Short Duration Yield Fund (short-duration
+          US Treasuries), issued by Circle International Bermuda Ltd. It is open to eligible
+          institutions only — non-US persons under Regulation S, qualified-purchaser
+          certification, Circle Mint or Hashnote onboarding, a $100,000 minimum investment —
+          and only wallets allowlisted for it (Entitlements contract
+          0xb69ecb156Dc0028198028c501340d5367845ca72) can hold, buy or redeem it. The Teller
+          contract (0x51A8CE47dC08ba5CD19c7aa84EA6fD6664f60f9b) mints and redeems USYC for USDC
+          once a wallet is allowlisted. The switch below only reveals the yield section in the
+          Circle wallet — the section itself reports USYC as unavailable, with no yield figure
+          and no buy / redeem action. There is no subscribe flow in the app: a wallet that has
+          not been allowlisted cannot complete one (the Teller calls revert), and the app cannot
+          verify allowlisting on-chain — no read method for the Entitlements contract is published
+          in the Arc, Circle or Hashnote docs, and the Oracle that streams the price publishes its
+          address only, so no yield number is shown either. Do not switch this on expecting yield
+          to appear: it only shows the section stating it is unavailable.
+        </p>
+        <label className="check-row">
+          <input type="checkbox" checked={usycYieldEnabled} onChange={(e) => setUsycYieldEnabled(e.target.checked)} />
+          Show the USYC yield section in the Circle wallet
+        </label>
+        <p className="field-hint">
+          Current state: <b>{usycYieldEnabled ? 'On' : 'Off'}</b>.
+          {usycYieldEnabled
+            ? ' The wallet shows the yield section, which reports USYC as unavailable.'
+            : ' The wallet shows nothing new — the USYC row keeps its “not available yet” note.'}
+          {' '}The wallet picks the change up on its next sync, within ~45s.
+        </p>
+        <button className="btn mint block" onClick={saveUsycYield} disabled={usycYieldBusy}>
+          <Coins />{usycYieldBusy ? 'Saving…' : 'Save USYC yield settings'}
+        </button>
+      </div>
+
+      <div className="card">
+        <SectionTitle icon={<KeyRound />}>Sign-in methods — mirror Circle Console</SectionTitle>
+        <p className="muted">
+          The wallet offers only the methods switched on here. PIN is the default — a wallet
+          with no seed phrase that the user approves with a Circle PIN. Google, Apple and
+          Facebook sign in through the provider on the phone; email sends a one-time code
+          to the address. These switches must match exactly what is enabled in Circle
+          Console under Wallets → User-Controlled → Configurator → Authentication Methods —
+          there is no way for the wallet to check Console itself. Switching a method on
+          here without the matching Console setup (and its native setup — google-services.json
+          for Google, a Services ID for Apple, a Facebook App ID for Facebook, an SMTP
+          provider for email) offers a sign-in that fails on the phone, and the wallet
+          then hides that method instead of retrying.
+        </p>
+        <label className="check-row">
+          <input type="checkbox" checked={authMethods.pin} onChange={(e) => setAuthMethods({ ...authMethods, pin: e.target.checked })} />
+          PIN (default)
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={authMethods.google} onChange={(e) => setAuthMethods({ ...authMethods, google: e.target.checked })} />
+          Google
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={authMethods.apple} onChange={(e) => setAuthMethods({ ...authMethods, apple: e.target.checked })} />
+          Apple
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={authMethods.facebook} onChange={(e) => setAuthMethods({ ...authMethods, facebook: e.target.checked })} />
+          Facebook
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={authMethods.emailOtp} onChange={(e) => setAuthMethods({ ...authMethods, emailOtp: e.target.checked })} />
+          Email one-time code
+        </label>
+        <p className="field-hint">
+          Current state: <b>{(Object.keys(authMethods) as (keyof typeof authMethods)[]).filter((k) => authMethods[k]).join(', ') || 'none'}</b>.
+          Any sign-in added here needs a fresh prebuild / EAS build before it works on a
+          phone — the native setup ships in the build, not in a sync.
+        </p>
+        <button className="btn mint block" onClick={saveAuth} disabled={authBusy}>
+          <KeyRound />{authBusy ? 'Saving…' : 'Save sign-in methods'}
+        </button>
+      </div>
+
+      <div className="card">
         <SectionTitle icon={<ShieldCheck />}>How it works — and what is not built yet</SectionTitle>
         <p className="muted">
-          EOA first: Circle wallets are created as Externally Owned Accounts on Arc Testnet (chain 5042002) or Arc Mainnet (5042), USDC is the gas token. Flow: the backend creates a challenge (POST /api/circle/challenges) → the mobile app runs sdk.execute(challengeId) → the user approves with their PIN → Circle&apos;s MPC signs on the device. The backend never sees a key share.
+          SCA first: new Circle wallets are created as Smart Contract Accounts on Arc Testnet (chain 5042002) or Arc Mainnet (5042), USDC is the gas token. An SCA address is known before its first transaction and the contract deploys lazily on that first transaction. Older EOA wallets, if any exist, keep working alongside SCA wallets — EOA wallets cannot be converted. Flow: the backend creates a challenge (POST /api/circle/challenges) → the mobile app runs sdk.execute(challengeId) → the user approves with their PIN → Circle&apos;s MPC signs on the device. The backend never sees a key share.
         </p>
         <p className="muted">
-          Not built: Smart Contract Accounts (SCA) and Gas Station come later — they are not wired in this backend. Expo Go is NOT supported for the Circle React Native SDK; it needs a dev build or EAS build.
+          Expo Go is NOT supported for the Circle React Native SDK; it needs a dev build or EAS build.
         </p>
         <p className="muted">
           A Circle wallet cannot auto-sell. Auto-sell on a price target is done by the StelixVault contract plus the keeper — never by the wallet. Until a vault is deployed and registered in Chain Manager, every lock attempt is refused honestly by the backend.
+        </p>
+      </div>
+
+      <div className="card">
+        <SectionTitle icon={<Coins />}>Gas Station — Console setup (no code)</SectionTitle>
+        <p className="muted">
+          Gas sponsorship is a Circle Console policy, not code: once a wallet is SCA it is sponsored automatically when a policy exists and is active. Nothing in this backend or the app sends a sponsorship flag. Do this in Console:
+        </p>
+        <ol className="muted" style={{ paddingLeft: 20, margin: '8px 0' }}>
+          <li>Console → toggle to mainnet (top-left) → Gas Station → Sponsorship Policy.</li>
+          <li>Create a policy for Arc Mainnet (one network per policy) and set it as the Default Policy — it sponsors any transaction, including wallet creation and contract calls. Daily / per-transaction spend and operations limits are optional; blank means no limit. Daily limits reset 00:00 UTC.</li>
+          <li>Create / Update, then Activate.</li>
+          <li>Keep a valid credit card on file in the Console billing / settings screen.</li>
+        </ol>
+        <p className="muted">
+          Fee: {CIRCLE_GAS_STATION.feePercent}% of the gas fee, billed in fiat. Invoiced on the 1st of each month or when sponsorship reaches ${CIRCLE_GAS_STATION.invoiceThresholdUsd}, whichever first; {CIRCLE_GAS_STATION.paymentWindowDays} days to pay — unpaid after that, or ${CIRCLE_GAS_STATION.pauseAfterExtraChargesUsd} further charges, pauses ALL Gas Station policies. Testnet: Circle auto-creates a default policy (Arc Testnet ${CIRCLE_GAS_STATION.testnetDailyLimitUsd}/day, sponsored token {CIRCLE_GAS_STATION.testnetSponsoredToken}, no billing).
+        </p>
+        <p className="muted">
+          Honest limit: on Arc gas is USDC at ~$0.01 per transaction, and a user holding USDC already holds gas — sponsorship saves ~$0.01 per transaction and only truly matters for a user holding a non-USDC token with zero USDC. Circle Paymaster is not used: Arc is not on its supported-chain list.
         </p>
       </div>
 
