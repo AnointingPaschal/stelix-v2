@@ -312,6 +312,9 @@ const LOCAL_KIND_MAP: Record<LocalTxType, TxKind> = {
   break: 'break',
   claim: 'claim',
   approve: 'approve',
+  // A bridge burn is shown as 'other' — same as the bridge screen's
+  // own History entry (app/bridge.tsx), which carries the detail.
+  bridge: 'other',
   other: 'other',
 };
 

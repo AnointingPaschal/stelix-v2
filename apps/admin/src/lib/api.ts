@@ -300,6 +300,46 @@ const putJson = async <T,>(path: string, data: unknown): Promise<T> => {
   return r.json() as Promise<T>
 }
 
+/** One admin push broadcast, snake_case as the Worker returns it. */
+export interface NotificationRow {
+  id: number
+  title: string
+  body: string
+  target_type: 'all' | 'wallet' | 'chain'
+  target_value: string | null
+  status: string
+  sent_count: number
+  failed_count: number
+  created_at: string
+  sent_at: string | null
+  created_by: string
+}
+
+export interface SendNotificationResult {
+  ok: boolean
+  id: number | null
+  status: 'sent' | 'partial' | 'failed'
+  sentCount: number
+  failedCount: number
+  totalDevices: number
+  disabledTokens: number
+  note?: string
+}
+
+/** One registered device. `expo_push_token` is TRUNCATED (first 8 +
+ *  last 4 characters) and `wallet_address` is shortened — a full push
+ *  token is never returned and must never be displayed. */
+export interface PushDeviceRow {
+  id: number
+  platform: string
+  wallet_address: string | null
+  expo_push_token: string
+  enabled: number
+  app_version: string | null
+  last_seen_at: string | null
+  created_at: string
+}
+
 export interface DeployPresetRow {
   id: number; chain_id: string; env: 'testnet' | 'mainnet'; label: string
   owner: string; keeper: string; router: string; price_feed: string
@@ -707,6 +747,31 @@ export const api = {
   async getBackup(): Promise<Record<string, unknown>> {
     return live('/api/admin/backup')
   },
+  // ---- BEGIN: Push notifications (migration 0024) ----
+  // One row per admin broadcast, snake_case as the Worker returns it.
+  async getNotifications(): Promise<NotificationRow[]> {
+    const d = await live<{ notifications: NotificationRow[] }>('/api/admin/notifications')
+    return d.notifications
+  },
+  /** Send a push to all devices, one wallet, or a chain. The server
+   *  enforces title ≤ 100 and body ≤ 500 characters. Chain targeting
+   *  currently reaches all enabled devices (see CHAIN_TARGET_CAVEAT in
+   *  src/lib/notifications.ts) — the page says so before sending. */
+  async sendNotification(data: { title: string; body: string; targetType: 'all' | 'wallet' | 'chain'; targetValue?: string }): Promise<SendNotificationResult> {
+    return post<SendNotificationResult>('/api/admin/notifications/send', data)
+  },
+  /** Registered devices. Push tokens arrive TRUNCATED (first 8 + last
+   *  4) and wallet addresses shortened — a full token is never returned
+   *  and must never be displayed. */
+  async getPushDevices(): Promise<PushDeviceRow[]> {
+    const d = await live<{ devices: PushDeviceRow[] }>('/api/admin/push/devices')
+    return d.devices
+  },
+  /** Flip one device's push on/off (POST /api/admin/push/devices/:id/enabled). */
+  async setPushDeviceEnabled(id: number, enabled: boolean): Promise<{ ok: boolean; id: number; enabled: number }> {
+    return post<{ ok: boolean; id: number; enabled: number }>(`/api/admin/push/devices/${id}/enabled`, { enabled: enabled ? 1 : 0 })
+  },
+  // ---- END: Push notifications ----
   async getSession(): Promise<{ authenticated: boolean; email?: string }> {
     const r = await fetch('/api/admin/session', { credentials: 'same-origin' })
     if (!r.ok) return { authenticated: false }

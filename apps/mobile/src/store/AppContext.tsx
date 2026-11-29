@@ -34,6 +34,18 @@ import {
 } from '../lib/adminSync';
 import { fetchBalances, loadImportedTokens, migrateImportedTokensForWallet, type TokenBalance } from '../lib/balances';
 import { fetchHistory, filterHistory, type TxRecord } from '../lib/history';
+import { listLocalTxs } from '../lib/localHistory';
+import {
+  checkLockAlerts,
+  detectIncomingReceives,
+  fireActivityAlert,
+  loadBalanceSnapshot,
+  registerAlertSink,
+  saveBalanceSnapshot,
+  snapshotFromBalances,
+  type ActivityAlert,
+} from '../lib/activityAlerts';
+import { showLocalAlert } from '../lib/pushNotifications';
 import { getUserLocksOnChain, lockedByToken, mapChainLockToBullLock, type BullLock } from '../lib/vault';
 import {
   getActiveWalletMeta,
@@ -208,6 +220,9 @@ interface AppState {
   addLock: (l: BullLock) => void;
   updateLock: (l: BullLock) => void;
   addTx: (t: TxRecord) => void;
+  /** Add one alert to the in-app Notifications feed (deduped by id,
+   *  newest first, capped at 100). Used by the activity-alert sink. */
+  addNotification: (n: Omit<AppNotification, 'read'>) => void;
   markNotificationsRead: () => void;
   updateSettings: (p: Partial<AppSettings>) => void;
   setShowDust: (v: boolean) => void;
@@ -254,6 +269,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    *  cached list instantly while the live refresh runs in the background,
    *  so My Assets never sits empty waiting on RPC + price reads. */
   const balancesCacheRef = useRef(new Map<string, TokenBalance[]>());
+  /** Previous lock list, for status-transition alerts
+   *  (see lib/activityAlerts.ts checkLockAlerts). */
+  const prevLocksRef = useRef<BullLock[] | null>(null);
   const setTransactionActive = useCallback((v: boolean) => {
     transactionActiveRef.current = v;
     setTransactionActiveState(v);
@@ -496,6 +514,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     autoLockMinutes: 1,
     hideSpam: true,
     maturityReminders: true,
+    pushEnabled: true,
   });
 
   const history = useMemo(
@@ -549,6 +568,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       setBalancesError(res.error);
       if (res.error) setError(res.error);
+      // Incoming-receive detection: compare the fresh balances with
+      // the last snapshot for this wallet+chain. A balance that grew
+      // with no local tx to explain it is money that arrived — alert
+      // once per increase. Never breaks the refresh: every step here
+      // is guarded, and balances are already on screen above.
+      try {
+        const prevSnapshot = await loadBalanceSnapshot(chainAddress, chain.id);
+        const localTxs = await listLocalTxs(chainAddress, chain.id);
+        const alerts = detectIncomingReceives(prevSnapshot, res.tokens, localTxs);
+        for (const alert of alerts) void fireActivityAlert(alert);
+        await saveBalanceSnapshot(chainAddress, chain.id, snapshotFromBalances(res.tokens));
+      } catch {
+        // Detection is best-effort; a missed snapshot just means the
+        // next refresh compares against an older one.
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setBalancesError(msg);
@@ -577,6 +611,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return mapChainLockToBullLock(l, token?.decimals ?? 18, token?.symbol ?? '');
       });
       setLocks(mapped);
+      // Lock alerts: maturity / target hit / auto-sell / break, from
+      // the fresh list vs the previous one. Dedupe keys make a restart
+      // safe — an alert already fired never fires again.
+      try {
+        const alerts = checkLockAlerts(prevLocksRef.current, mapped, Date.now(), {
+          maturityReminders: settingsRef.current.maturityReminders,
+        });
+        prevLocksRef.current = mapped;
+        for (const alert of alerts) void fireActivityAlert(alert);
+      } catch {
+        // Best-effort; locks are already on screen above.
+      }
       // Fill each token's `locked` from the on-chain locks, so Home's
       // Spendable / Locked split, the Discipline locked ratio, Send's
       // spendable check and the TokenRow lock icon all use real figures
@@ -731,6 +777,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [],
   );
   const addTx = useCallback((t: TxRecord) => setAllHistory((prev) => [t, ...prev]), []);
+  const addNotification = useCallback(
+    (n: Omit<AppNotification, 'read'>) =>
+      setNotifications((prev) =>
+        prev.some((x) => x.id === n.id) ? prev : [{ ...n, read: false }, ...prev].slice(0, 100),
+      ),
+    [],
+  );
+  // Activity-alert sink: local alerts show on the phone (via
+  // expo-notifications) and land in the Notifications feed. Registered
+  // once; isEnabled reads the live settings through a ref so the
+  // toggle takes effect immediately.
+  useEffect(() => {
+    registerAlertSink({
+      isEnabled: () => settingsRef.current.pushEnabled,
+      showLocal: (alert: ActivityAlert) => showLocalAlert(alert),
+      addToFeed: (alert) =>
+        addNotification({ id: alert.key, title: alert.title, body: alert.body, at: alert.at, kind: alert.kind }),
+    });
+    return () => registerAlertSink(null);
+  }, [addNotification]);
   const markNotificationsRead = useCallback(
     () => setNotifications((prev) => prev.map((n) => ({ ...n, read: true }))),
     [],
@@ -812,7 +878,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       discipline,
       loading, hydrated, error, balancesError, historyError, vaultNote, showDust,
       setOnboarded, setUnlocked, setAddress, setChain,
-      addLock, updateLock, addTx, markNotificationsRead, updateSettings,
+      addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
       setShowDust, refreshBalances, refreshLocks, refreshAll, resetState,
     }),
     [onboarded, unlocked, address, wallets, activeWalletId, switchWallet, removeWallet, refreshWallets,
@@ -822,7 +888,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,
      discipline, loading, hydrated, error, balancesError, historyError, vaultNote, showDust,
-     setChain, addLock, updateLock, addTx, markNotificationsRead, updateSettings,
+     setChain, addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
      refreshBalances, refreshLocks, refreshAll, resetState],
   );
 

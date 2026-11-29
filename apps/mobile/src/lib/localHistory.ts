@@ -37,6 +37,7 @@ export type LocalTxType =
   | 'break'
   | 'claim'
   | 'approve'
+  | 'bridge'
   | 'other';
 
 export type LocalTxStatus = 'pending' | 'confirmed' | 'failed' | 'unknown';
@@ -329,10 +330,16 @@ async function fetchReceipt(
  * the receipt, age out stale pendings to `unknown`. Cheap by design:
  * with no pending records it does zero network calls. `fetchImpl`
  * and `now` exist so tests can inject a fake RPC and a fixed clock.
+ * `onStatusChange` fires (fire-and-forget, never throws into the
+ * poller) for each record that confirms or fails, so the activity
+ * alerts (lib/activityAlerts.ts) can notify exactly once per outcome
+ * — the poller only ever sees a record while it is pending, and the
+ * alerts dedupe by hash, so a restart mid-poll cannot double-fire.
  */
 export async function pollPendingLocalTxs(opts?: {
   fetchImpl?: typeof fetch;
   now?: number;
+  onStatusChange?: (record: LocalTxRecord, prevStatus: LocalTxStatus, nextStatus: LocalTxStatus) => void;
 }): Promise<PollPendingResult> {
   const fetchImpl = opts?.fetchImpl ?? fetch;
   const now = opts?.now ?? Date.now();
@@ -373,11 +380,25 @@ export async function pollPendingLocalTxs(opts?: {
     }
     const blockNumber = receipt.blockNumber ? parseInt(receipt.blockNumber, 16) : null;
     if (receipt.status === '0x1') {
-      await updateLocalTxStatus(tx.wallet, tx.chain, tx.hash, 'confirmed', Number.isFinite(blockNumber) ? blockNumber : null);
+      const updated = await updateLocalTxStatus(tx.wallet, tx.chain, tx.hash, 'confirmed', Number.isFinite(blockNumber) ? blockNumber : null);
       result.confirmed += 1;
+      if (updated && opts?.onStatusChange) {
+        try {
+          opts.onStatusChange(updated, 'pending', 'confirmed');
+        } catch {
+          // An alert callback must never break the poller.
+        }
+      }
     } else if (receipt.status === '0x0') {
-      await updateLocalTxStatus(tx.wallet, tx.chain, tx.hash, 'failed', Number.isFinite(blockNumber) ? blockNumber : null);
+      const updated = await updateLocalTxStatus(tx.wallet, tx.chain, tx.hash, 'failed', Number.isFinite(blockNumber) ? blockNumber : null);
       result.failed += 1;
+      if (updated && opts?.onStatusChange) {
+        try {
+          opts.onStatusChange(updated, 'pending', 'failed');
+        } catch {
+          // An alert callback must never break the poller.
+        }
+      }
     } else {
       // Receipt without a status field (unusual) — leave pending, retry next pass.
       result.stillPending += 1;
@@ -391,14 +412,21 @@ export async function pollPendingLocalTxs(opts?: {
  * backfill — pending records left from a previous session are picked
  * up), then a pass every `intervalMs` while the app stays open.
  * Each pass is a no-op (zero network calls) when nothing is pending.
- * Returns a stop function; call it when the app unmounts.
+ * `opts.onStatusChange` is passed through to each poll pass (see
+ * pollPendingLocalTxs). Returns a stop function; call it when the app
+ * unmounts.
  */
-export function startLocalHistoryPolling(intervalMs: number = 30_000): () => void {
+export function startLocalHistoryPolling(
+  intervalMs: number = 30_000,
+  opts?: {
+    onStatusChange?: (record: LocalTxRecord, prevStatus: LocalTxStatus, nextStatus: LocalTxStatus) => void;
+  },
+): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   const pass = () => {
     if (stopped) return;
-    void pollPendingLocalTxs().catch(() => {
+    void pollPendingLocalTxs({ onStatusChange: opts?.onStatusChange }).catch(() => {
       // A poll pass never throws (per-record errors are counted), but
       // never let a background timer crash the app either.
     });

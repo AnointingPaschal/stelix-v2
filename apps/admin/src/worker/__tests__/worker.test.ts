@@ -1488,4 +1488,207 @@ describe('Worker API (live endpoints, no sample data)', () => {
       expect(events.filter((e) => e.category === 'login-brake')).toHaveLength(1)
     })
   })
+
+  describe('Push notifications (migration 0024)', () => {
+    const TOKEN_A = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]'
+    const TOKEN_B = 'ExponentPushToken[bbbbbbbbbbbbbbbbbbbbbb]'
+    const WALLET = '0xCca907AE079DB7638A4d2D3e82defaea5FBDF383'
+    const seedDevice = (token: string, overrides: Record<string, unknown> = {}) => {
+      const rows = db.tables.device_tokens ?? []
+      const row = {
+        id: rows.length + 1,
+        expo_push_token: token,
+        wallet_address: WALLET.toLowerCase(),
+        platform: 'ios',
+        app_version: '2.0.0',
+        enabled: 1,
+        created_at: new Date().toISOString(),
+        last_seen_at: new Date().toISOString(),
+        ...overrides,
+      }
+      rows.push(row)
+      db.tables.device_tokens = rows
+      return row
+    }
+    // Stub the Expo Push API: records each chunk and answers every
+    // message with an ok ticket, unless a test overrides the tickets.
+    const stubExpo = (ticketsFor?: (messages: { to: string }[]) => { status: string; message?: string; details?: { error?: string } }[]) => {
+      const calls: { to: string; title: string; body: string }[][] = []
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('exp.host')) {
+          const messages = JSON.parse(String(init?.body ?? '[]')) as { to: string; title: string; body: string }[]
+          calls.push(messages)
+          const data = ticketsFor ? ticketsFor(messages) : messages.map(() => ({ status: 'ok' }))
+          return new Response(JSON.stringify({ data }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }), { status: 200 })
+      }) as unknown as typeof fetch
+      return calls
+    }
+
+    it('register: rejects a bad token format, bad platform and bad wallet', async () => {
+      const badToken = await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: 'not-a-token', platform: 'ios' } })
+      expect(badToken.status).toBe(400)
+      const badPlatform = await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: TOKEN_A, platform: 'windows' } })
+      expect(badPlatform.status).toBe(400)
+      const badWallet = await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: TOKEN_A, platform: 'ios', walletAddress: '0x1234' } })
+      expect(badWallet.status).toBe(400)
+      expect(db.tables.device_tokens ?? []).toHaveLength(0)
+    })
+
+    it('register: a valid token is upserted, and re-register updates it', async () => {
+      const first = await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: TOKEN_A, platform: 'ios', walletAddress: WALLET, appVersion: '2.0.0' } })
+      expect(first.status).toBe(201)
+      expect(first.body.registered).toBe(true)
+      // The response carries only the truncated token, never the full one.
+      expect(JSON.stringify(first.body)).not.toContain(TOKEN_A)
+      expect(first.body.token).toBe('Exponent…aaa]')
+      const again = await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: TOKEN_A, platform: 'android', walletAddress: WALLET, appVersion: '2.1.0' } })
+      expect(again.status).toBe(200)
+      expect(again.body.updated).toBe(true)
+      const rows = db.tables.device_tokens as { expo_push_token: string; platform: string; app_version: string }[]
+      expect(rows).toHaveLength(1)
+      expect(rows[0].platform).toBe('android')
+      expect(rows[0].app_version).toBe('2.1.0')
+    })
+
+    it('unregister: disables the token; an unknown token is a no-op success', async () => {
+      await call(env, '/api/push/register', { method: 'POST', body: { expoPushToken: TOKEN_A, platform: 'ios', walletAddress: WALLET } })
+      const off = await call(env, '/api/push/unregister', { method: 'POST', body: { expoPushToken: TOKEN_A, walletAddress: WALLET } })
+      expect(off.status).toBe(200)
+      expect(off.body.disabled).toBe(true)
+      expect((db.tables.device_tokens as { enabled: number }[])[0].enabled).toBe(0)
+      const unknown = await call(env, '/api/push/unregister', { method: 'POST', body: { expoPushToken: TOKEN_B } })
+      expect(unknown.status).toBe(200)
+      expect(unknown.body.disabled).toBe(false)
+    })
+
+    it('send: rejects empty/oversized title and body, bad target, and unauthenticated calls', async () => {
+      const noAuth = await call(env, '/api/admin/notifications/send', { method: 'POST', body: { title: 'Hi', body: 'Hello' } })
+      expect(noAuth.status).toBe(401)
+      const emptyTitle = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: '  ', body: 'Hello' } })
+      expect(emptyTitle.status).toBe(400)
+      const longTitle = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'x'.repeat(101), body: 'Hello' } })
+      expect(longTitle.status).toBe(400)
+      const longBody = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Hi', body: 'x'.repeat(501) } })
+      expect(longBody.status).toBe(400)
+      const badTarget = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Hi', body: 'Hello', targetType: 'everyone' } })
+      expect(badTarget.status).toBe(400)
+      const walletNoAddress = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Hi', body: 'Hello', targetType: 'wallet' } })
+      expect(walletNoAddress.status).toBe(400)
+      expect(db.tables.notifications ?? []).toHaveLength(0)
+    })
+
+    it('send: 250 devices go out in 3 Expo calls of 100/100/50 and the row records sent', async () => {
+      for (let i = 0; i < 250; i++) seedDevice(`ExponentPushToken[device${String(i).padStart(4, '0')}xxxxxxxx]`)
+      const calls = stubExpo()
+      const res = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Lock hit its target', body: 'Your lock auto-sold.' } })
+      expect(res.status).toBe(200)
+      expect(calls).toHaveLength(3)
+      expect(calls[0]).toHaveLength(100)
+      expect(calls[1]).toHaveLength(100)
+      expect(calls[2]).toHaveLength(50)
+      expect(calls[0][0].title).toBe('Lock hit its target')
+      expect(res.body.status).toBe('sent')
+      expect(res.body.sentCount).toBe(250)
+      expect(res.body.failedCount).toBe(0)
+      expect(res.body.totalDevices).toBe(250)
+      const rows = db.tables.notifications as { status: string; sent_count: number; failed_count: number; sent_at: string }[]
+      expect(rows).toHaveLength(1)
+      expect(rows[0].status).toBe('sent')
+      expect(rows[0].sent_count).toBe(250)
+      expect(rows[0].sent_at).toBeTruthy()
+      // No full token ever leaves the Worker in a request body either:
+      // every Expo message carries the real token by necessity, but no
+      // admin GET response below may contain one (asserted there).
+      expect(calls.flat().every((m) => m.to.startsWith('ExponentPushToken['))).toBe(true)
+    })
+
+    it('send: a DeviceNotRegistered ticket disables that device and the send is partial', async () => {
+      const a = seedDevice(TOKEN_A)
+      const b = seedDevice(TOKEN_B)
+      seedDevice('ExponentPushToken[cccccccccccccccccccccc]')
+      stubExpo((messages) =>
+        messages.map((m) =>
+          m.to === TOKEN_B
+            ? { status: 'error', message: 'DeviceNotRegistered', details: { error: 'DeviceNotRegistered' } }
+            : { status: 'ok' },
+        ),
+      )
+      const res = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Hi', body: 'Hello' } })
+      expect(res.status).toBe(200)
+      expect(res.body.status).toBe('partial')
+      expect(res.body.sentCount).toBe(2)
+      expect(res.body.failedCount).toBe(1)
+      expect(res.body.disabledTokens).toBe(1)
+      const rows = db.tables.device_tokens as { id: number; enabled: number }[]
+      expect(rows.find((r) => r.id === a.id)?.enabled).toBe(1)
+      expect(rows.find((r) => r.id === b.id)?.enabled).toBe(0)
+    })
+
+    it('send: with no enabled devices the row is recorded and nothing is sent', async () => {
+      seedDevice(TOKEN_A, { enabled: 0 })
+      const calls = stubExpo()
+      const res = await call(env, '/api/admin/notifications/send', { method: 'POST', token, body: { title: 'Hi', body: 'Hello' } })
+      expect(res.status).toBe(200)
+      expect(calls).toHaveLength(0)
+      expect(res.body.sentCount).toBe(0)
+      expect(res.body.totalDevices).toBe(0)
+      expect((db.tables.notifications as { status: string }[])[0].status).toBe('sent')
+    })
+
+    it('history + devices: newest first, truncated tokens only, no full token anywhere', async () => {
+      db.tables.notifications = [
+        { id: 1, title: 'Old', body: 'first', target_type: 'all', target_value: null, status: 'sent', sent_count: 2, failed_count: 0, created_at: '2026-11-28T10:00:00.000Z', sent_at: '2026-11-28T10:00:01.000Z', created_by: 'ozoemenapaschal09@gmail.com' },
+        { id: 2, title: 'New', body: 'second', target_type: 'wallet', target_value: WALLET.toLowerCase(), status: 'partial', sent_count: 1, failed_count: 1, created_at: '2026-11-29T10:00:00.000Z', sent_at: '2026-11-29T10:00:01.000Z', created_by: 'ozoemenapaschal09@gmail.com' },
+      ]
+      seedDevice(TOKEN_A, { created_at: '2026-11-28T10:00:00.000Z' })
+      seedDevice(TOKEN_B, { created_at: '2026-11-29T10:00:00.000Z' })
+      const history = await call(env, '/api/admin/notifications', { token })
+      expect(history.status).toBe(200)
+      const notes = history.body.notifications as { id: number; title: string; status: string; sent_count: number }[]
+      expect(notes).toHaveLength(2)
+      expect(notes[0].id).toBe(2)
+      expect(notes[0].title).toBe('New')
+      expect(notes[0].status).toBe('partial')
+      expect(notes[0].sent_count).toBe(1)
+      const devices = await call(env, '/api/admin/push/devices', { token })
+      expect(devices.status).toBe(200)
+      const list = devices.body.devices as { expo_push_token: string; wallet_address: string; platform: string; enabled: number }[]
+      expect(list).toHaveLength(2)
+      expect(list[0].expo_push_token).toBe('Exponent…bbb]')
+      expect(list[1].expo_push_token).toBe('Exponent…aaa]')
+      expect(list[0].wallet_address).toBe('0xcca9…f383')
+      // Neither full token appears in either response.
+      expect(JSON.stringify(history.body)).not.toContain(TOKEN_A)
+      expect(JSON.stringify(history.body)).not.toContain(TOKEN_B)
+      expect(JSON.stringify(devices.body)).not.toContain(TOKEN_A)
+      expect(JSON.stringify(devices.body)).not.toContain(TOKEN_B)
+      const noAuth = await call(env, '/api/admin/push/devices')
+      expect(noAuth.status).toBe(401)
+    })
+
+    it('device enabled toggle: flips one device only, validates input and auth', async () => {
+      const a = seedDevice(TOKEN_A)
+      const b = seedDevice(TOKEN_B)
+      const noAuth = await call(env, `/api/admin/push/devices/${a.id}/enabled`, { method: 'POST', body: { enabled: 0 } })
+      expect(noAuth.status).toBe(401)
+      const badValue = await call(env, `/api/admin/push/devices/${a.id}/enabled`, { method: 'POST', token, body: { enabled: 2 } })
+      expect(badValue.status).toBe(400)
+      const badType = await call(env, `/api/admin/push/devices/${a.id}/enabled`, { method: 'POST', token, body: { enabled: 'off' } })
+      expect(badType.status).toBe(400)
+      const missing = await call(env, '/api/admin/push/devices/999/enabled', { method: 'POST', token, body: { enabled: 0 } })
+      expect(missing.status).toBe(404)
+      const off = await call(env, `/api/admin/push/devices/${a.id}/enabled`, { method: 'POST', token, body: { enabled: 0 } })
+      expect(off.status).toBe(200)
+      expect(off.body).toEqual({ ok: true, id: a.id, enabled: 0 })
+      const rows = db.tables.device_tokens as { id: number; enabled: number }[]
+      expect(rows.find((r) => r.id === a.id)?.enabled).toBe(0)
+      expect(rows.find((r) => r.id === b.id)?.enabled).toBe(1)
+      const on = await call(env, `/api/admin/push/devices/${a.id}/enabled`, { method: 'POST', token, body: { enabled: 1 } })
+      expect(on.status).toBe(200)
+      expect(on.body.enabled).toBe(1)
+      expect(rows.find((r) => r.id === a.id)?.enabled).toBe(1)
+    })
+  })
 })

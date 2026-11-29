@@ -13,6 +13,7 @@ import Fees from './pages/Fees'
 import ApiKeys from './pages/ApiKeys'
 import Pool from './pages/Pool'
 import Announcements from './pages/Announcements'
+import Notifications from './pages/Notifications'
 import Releases from './pages/Releases'
 import Config from './pages/Config'
 import Support from './pages/Support'
@@ -38,6 +39,7 @@ export default function App() {
       <Route path="/api-keys" element={<ApiKeys />} />
       <Route path="/pool" element={<Pool />} />
       <Route path="/announcements" element={<Announcements />} />
+      <Route path="/notifications" element={<Notifications />} />
       <Route path="/releases" element={<Releases />} />
       <Route path="/config" element={<Config />} />
       <Route path="/maintenance" element={<Maintenance />} />

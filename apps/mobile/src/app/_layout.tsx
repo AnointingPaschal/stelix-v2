@@ -7,15 +7,23 @@
 // module probe, then a labelled degraded DRBG) if the host Expo Go
 // lacks one.
 import 'react-native-get-random-values';
-import { useEffect } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { useEffect, useRef } from 'react';
+import { Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppProvider, useApp } from '../store/AppContext';
 import { CircleWalletProvider } from '../store/CircleWalletContext';
 import MaintenanceScreen from '../components/MaintenanceScreen';
 import { startLocalHistoryPolling } from '../lib/localHistory';
+import { fireTxStatusAlert } from '../lib/activityAlerts';
+import {
+  ensurePushRegistration,
+  routePathForNotification,
+  setupPushNotificationHandler,
+  startPushListeners,
+  type PushPlatform,
+} from '../lib/pushNotifications';
 import { COLORS } from '../theme';
 
 /** Shown while the stored-wallet check is still running, so a first
@@ -38,17 +46,53 @@ function BootSplash() {
 }
 
 function RootNavigator() {
-  const { hydrated, maintenanceBlocksApp } = useApp();
+  const { hydrated, maintenanceBlocksApp, address, settings } = useApp();
   // Local-history receipt poller: starts once the app has hydrated
   // (storage is ready) and runs while the app is open, so a pending
   // transaction updates even when the user is not on the History tab.
   // The first pass is the launch backfill — pending records left from
   // a previous session are picked up. Each pass is a no-op (zero
-  // network calls) when nothing is pending.
+  // network calls) when nothing is pending. A record that confirms or
+  // fails also fires its one activity alert (deduped by hash).
   useEffect(() => {
     if (!hydrated) return;
-    return startLocalHistoryPolling();
+    return startLocalHistoryPolling(30_000, {
+      onStatusChange: (record, _prev, next) => {
+        if (next === 'confirmed' || next === 'failed') void fireTxStatusAlert(record, next);
+      },
+    });
   }, [hydrated]);
+  // Push, set up once: the foreground handler + tap listeners. The
+  // system permission prompt is NOT asked here — it is asked when the
+  // user opens Notifications, where the reason is clear (see
+  // app/notifications.tsx). Registration below is silent when
+  // permission is not granted (no token, no prompt, no error).
+  const pushPlatform: PushPlatform =
+    Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'web';
+  const pushSetupRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || pushSetupRef.current) return;
+    pushSetupRef.current = true;
+    void setupPushNotificationHandler({ platform: pushPlatform });
+    startPushListeners((data) => {
+      router.push(
+        routePathForNotification(data) as Parameters<typeof router.push>[0],
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated]);
+  // Register the device token on launch and whenever the active wallet
+  // or the notifications toggle changes (re-registration is skipped
+  // when nothing changed — see lib/pushNotifications.ts).
+  useEffect(() => {
+    if (!hydrated || !address) return;
+    void ensurePushRegistration({
+      walletAddress: address,
+      platform: pushPlatform,
+      enabled: settings.pushEnabled,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, address, settings.pushEnabled]);
   if (!hydrated) return <BootSplash />;
   // Maintenance scope 'all': the whole wallet is behind the maintenance
   // screen until the admin switches it off (the admin portal itself is

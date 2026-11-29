@@ -14,6 +14,11 @@ export interface AppSettings {
   autoLockMinutes: number; // 0 = immediately
   hideSpam: boolean;
   maturityReminders: boolean;
+  /** Master switch for activity alerts + remote push. Off means no
+   *  local alert fires and the device is registered as disabled, so
+   *  the admin never sends to it. Default on — the system permission
+   *  is still asked separately, at the Notifications screen. */
+  pushEnabled: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -21,6 +26,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoLockMinutes: 1,
   hideSpam: true,
   maturityReminders: true,
+  pushEnabled: true,
 };
 
 /** Parse stored settings defensively — a corrupt/partial blob falls back
@@ -39,6 +45,8 @@ export function parseStoredSettings(raw: string | null): AppSettings {
       hideSpam: typeof p.hideSpam === 'boolean' ? p.hideSpam : DEFAULT_SETTINGS.hideSpam,
       maturityReminders:
         typeof p.maturityReminders === 'boolean' ? p.maturityReminders : DEFAULT_SETTINGS.maturityReminders,
+      pushEnabled:
+        typeof p.pushEnabled === 'boolean' ? p.pushEnabled : DEFAULT_SETTINGS.pushEnabled,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

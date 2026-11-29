@@ -46,10 +46,13 @@
 // contract is a StelixVault registered in Chain Manager — no vault is
 // deployed anywhere yet, so locks refuse honestly until one is.
 //
-// REALTIME (live polling, NOT push): there is no websocket/push channel.
+// REALTIME (live polling, NOT push): there is no websocket channel.
 // The wallet polls GET /api/sync every ~45s, on foreground, on network-
 // picker open and on pull-to-refresh, and re-applies state only when the
-// `version` changes. Every admin write below calls bumpSync() so an edit
+// `version` changes. Push notifications are separate: the wallet
+// registers its Expo token at POST /api/push/register (migration 0024)
+// and the admin broadcasts from POST /api/admin/notifications/send,
+// which the Worker sends server-side to the Expo Push API. Every admin write below calls bumpSync() so an edit
 // is visible within one poll interval. Deleted chains are tombstoned in
 // `deleted_chains` and returned as `deletedIds`, so the wallet never
 // resurrects a deleted chain from its built-in fallback — even when the
@@ -476,6 +479,106 @@ async function readJson(req: Request): Promise<Record<string, unknown>> {
   } catch {
     return {}
   }
+}
+
+// ---------------------------------------------------------------------------
+// Push notifications (migration 0024, Expo Push API).
+// The wallet registers its Expo push token with POST /api/push/register
+// (public, no admin session); the admin broadcasts with POST
+// /api/admin/notifications/send, which the Worker sends server-side to
+// https://exp.host/--/api/v2/push/send — the browser never calls Expo
+// directly, and the Expo Push API needs no auth key for sending to
+// tokens, so no new secret is required.
+// A push token is sensitive (it lets anyone push to that device): full
+// tokens are NEVER logged and NEVER returned by any endpoint — the admin
+// devices list shows only a truncation (first 8 + last 4 characters).
+// ---------------------------------------------------------------------------
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send'
+const EXPO_PUSH_CHUNK_SIZE = 100
+export const PUSH_TITLE_MAX = 100
+export const PUSH_BODY_MAX = 500
+const PUSH_TOKEN_RE = /^ExponentPushToken\[[A-Za-z0-9_-]{1,128}\]$/
+const PUSH_TOKEN_MAX_LEN = 200
+
+/** Truncated token for display/logs: first 8 + last 4 characters. A
+ *  full token must never appear in a response or a log line. */
+export function truncatePushToken(token: string): string {
+  return token.length <= 12 ? '****' : `${token.slice(0, 8)}…${token.slice(-4)}`
+}
+
+/** Shortened wallet address for the admin devices list. */
+function shortenWallet(address: string | null): string | null {
+  if (!address) return null
+  return address.length <= 12 ? address : `${address.slice(0, 6)}…${address.slice(-4)}`
+}
+
+type DeviceTokenRow = {
+  id: number
+  expo_push_token: string
+  wallet_address: string | null
+  platform: string
+  app_version: string | null
+  enabled: number
+  created_at: string
+  last_seen_at: string
+}
+
+// Rate limit for POST /api/push/register: 30 registrations per IP per
+// 10 minutes. In-memory per isolate (a Worker isolate's memory is
+// small and short-lived, and a register is a once-per-install call, so
+// a D1 table would be heavier than the abuse it stops); a device that
+// re-registers normally stays far under it. A burst above it gets 429.
+const PUSH_REGISTER_LIMIT = 30
+const PUSH_REGISTER_WINDOW_MS = 10 * 60 * 1000
+const pushRegisterHits = new Map<string, { count: number; windowStart: number }>()
+function pushRegisterAllowed(ip: string): boolean {
+  const now = Date.now()
+  const hit = pushRegisterHits.get(ip)
+  if (!hit || now - hit.windowStart >= PUSH_REGISTER_WINDOW_MS) {
+    pushRegisterHits.set(ip, { count: 1, windowStart: now })
+    return true
+  }
+  if (hit.count >= PUSH_REGISTER_LIMIT) return false
+  hit.count += 1
+  return true
+}
+
+/** Send one chunk (<= 100 messages) to the Expo Push API and return the
+ *  per-message tickets. A transport failure returns null — the caller
+ *  counts the whole chunk as failed and moves on to the next chunk. */
+async function sendExpoPushChunk(
+  messages: { to: string; title: string; body: string }[],
+): Promise<{ status: string; message?: string; details?: { error?: string } }[] | null> {
+  let r: Response
+  try {
+    r = await fetchWithTimeout(
+      EXPO_PUSH_URL,
+      {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(messages),
+      },
+      15000,
+    )
+  } catch {
+    return null
+  }
+  if (!r.ok) return null
+  try {
+    const parsed = (await r.json()) as { data?: unknown }
+    return Array.isArray(parsed.data) ? (parsed.data as { status: string; message?: string; details?: { error?: string } }[]) : null
+  } catch {
+    return null
+  }
+}
+
+/** Expo ticket errors that mean the token is dead and must never be
+ *  retried: the device uninstalled the app (DeviceNotRegistered) or the
+ *  token is not a valid Expo push token at all. */
+function expoTicketIsDeadToken(ticket: { status: string; message?: string; details?: { error?: string } }): boolean {
+  if (ticket.status !== 'error') return false
+  if (ticket.details?.error === 'DeviceNotRegistered') return true
+  return typeof ticket.message === 'string' && /not a valid expo push token/i.test(ticket.message)
 }
 
 // ---------------------------------------------------------------------------
@@ -1064,6 +1167,65 @@ export default {
       // deletedIds are the tombstones: a slug here must never reappear in
       // the wallet, even from its built-in fallback registry.
       return json({ chains, deletedIds: await getDeletedChainIds(env), version: await getSyncVersion(env) })
+    }
+
+    // ---- Push device registration (public — the wallet calls these, no
+    // admin session). A token is upserted by its value: re-registering
+    // refreshes wallet/platform/app_version/last_seen_at. Full tokens
+    // are never returned here (only the truncated form, for debugging).
+    if (path === '/api/push/register' && req.method === 'POST') {
+      if (!pushRegisterAllowed(clientIp(req))) {
+        return json({ error: 'Too many registrations from this address — try again in a few minutes.' }, 429)
+      }
+      const body = await readJson(req)
+      const token = String(body.expoPushToken ?? '').trim()
+      const platform = String(body.platform ?? '').trim().toLowerCase()
+      const walletAddress = body.walletAddress ? String(body.walletAddress).trim().toLowerCase() : null
+      const appVersion = body.appVersion ? String(body.appVersion).trim() : null
+      const enabled = body.enabled !== false && body.enabled !== 0
+      if (!PUSH_TOKEN_RE.test(token) || token.length > PUSH_TOKEN_MAX_LEN) {
+        return json({ error: 'expoPushToken must look like ExponentPushToken[...]' }, 400)
+      }
+      if (platform !== 'ios' && platform !== 'android') {
+        return json({ error: "platform must be 'ios' or 'android'" }, 400)
+      }
+      if (walletAddress !== null && !isAddress(walletAddress)) {
+        return json({ error: 'walletAddress must be a 0x address' }, 400)
+      }
+      if (appVersion !== null && appVersion.length > 50) {
+        return json({ error: 'appVersion must be 50 characters or fewer' }, 400)
+      }
+      const now = new Date().toISOString()
+      const existing = await env.DB.prepare('SELECT * FROM device_tokens WHERE expo_push_token = ?').bind(token).first<DeviceTokenRow>()
+      if (existing) {
+        await env.DB.prepare(
+          'UPDATE device_tokens SET wallet_address = ?, platform = ?, app_version = ?, enabled = ?, last_seen_at = ? WHERE id = ?',
+        ).bind(walletAddress, platform, appVersion, enabled ? 1 : 0, now, existing.id).run()
+        return json({ ok: true, registered: true, updated: true, token: truncatePushToken(token) })
+      }
+      const run = await env.DB.prepare(
+        'INSERT INTO device_tokens (expo_push_token, wallet_address, platform, app_version, enabled, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).bind(token, walletAddress, platform, appVersion, enabled ? 1 : 0, now, now).run()
+      const id = (run as unknown as { meta?: { last_row_id?: number } }).meta?.last_row_id ?? null
+      return json({ ok: true, registered: true, updated: false, id, token: truncatePushToken(token) }, 201)
+    }
+    if (path === '/api/push/unregister' && req.method === 'POST') {
+      const body = await readJson(req)
+      const token = String(body.expoPushToken ?? '').trim()
+      const walletAddress = body.walletAddress ? String(body.walletAddress).trim().toLowerCase() : null
+      if (!PUSH_TOKEN_RE.test(token) || token.length > PUSH_TOKEN_MAX_LEN) {
+        return json({ error: 'expoPushToken must look like ExponentPushToken[...]' }, 400)
+      }
+      if (walletAddress !== null && !isAddress(walletAddress)) {
+        return json({ error: 'walletAddress must be a 0x address' }, 400)
+      }
+      const existing = await env.DB.prepare('SELECT * FROM device_tokens WHERE expo_push_token = ?').bind(token).first<DeviceTokenRow>()
+      if (!existing) return json({ ok: true, disabled: false })
+      if (walletAddress !== null && existing.wallet_address && existing.wallet_address.toLowerCase() !== walletAddress) {
+        return json({ error: 'walletAddress does not match the wallet that registered this token' }, 403)
+      }
+      await env.DB.prepare('UPDATE device_tokens SET enabled = ? WHERE id = ?').bind(0, existing.id).run()
+      return json({ ok: true, disabled: true })
     }
 
     // Everything below requires a valid admin session.
@@ -2050,6 +2212,131 @@ export default {
       await bumpSync(env)
       await audit(env, authed, 'announcement.delete', `announcement id ${id} deleted`)
       return json({ ok: true })
+    }
+
+    // ---- Push notifications (migration 0024) ----
+    // POST /api/admin/notifications/send stores the broadcast as
+    // 'queued', then sends it server-side to the Expo Push API in
+    // chunks of at most 100 messages. Tickets that come back
+    // DeviceNotRegistered (or not a valid token) disable that device
+    // row so it is never retried. The row is then updated with the
+    // sent/failed counts, a final status and sent_at. No new secret:
+    // the Expo Push API needs no auth key for sending to tokens.
+    // Target 'chain' currently reaches every enabled device: a device
+    // row carries no chain (the wallet registers one token per install,
+    // not per chain), so there is nothing to filter on yet.
+    if (path === '/api/admin/notifications/send' && req.method === 'POST') {
+      const body = await readJson(req)
+      const title = String(body.title ?? '').trim()
+      const message = String(body.body ?? '').trim()
+      const targetType = String(body.targetType ?? 'all')
+      const targetValue = body.targetValue ? String(body.targetValue).trim() : null
+      if (!title) return json({ error: 'title is required' }, 400)
+      if (title.length > PUSH_TITLE_MAX) return json({ error: `title must be ${PUSH_TITLE_MAX} characters or fewer` }, 400)
+      if (!message) return json({ error: 'body is required' }, 400)
+      if (message.length > PUSH_BODY_MAX) return json({ error: `body must be ${PUSH_BODY_MAX} characters or fewer` }, 400)
+      if (!['all', 'wallet', 'chain'].includes(targetType)) return json({ error: "targetType must be 'all', 'wallet' or 'chain'" }, 400)
+      if (targetType === 'wallet') {
+        if (!targetValue || !isAddress(targetValue.toLowerCase())) return json({ error: 'targetValue must be a wallet 0x address when targetType is wallet' }, 400)
+      }
+      if (targetType === 'chain') {
+        if (!targetValue || targetValue.length > 64) return json({ error: 'targetValue must be a chain id when targetType is chain' }, 400)
+      }
+      const now = new Date().toISOString()
+      const storedValue = targetType === 'all' ? null : targetType === 'wallet' ? targetValue!.toLowerCase() : targetValue
+      const run = await env.DB.prepare(
+        "INSERT INTO notifications (title, body, target_type, target_value, status, sent_count, failed_count, created_at, created_by) VALUES (?, ?, ?, ?, 'queued', 0, 0, ?, ?)",
+      ).bind(title, message, targetType, storedValue, now, authed).run()
+      const notificationId = (run as unknown as { meta?: { last_row_id?: number } }).meta?.last_row_id ?? null
+      let devices: DeviceTokenRow[]
+      if (targetType === 'wallet') {
+        const { results } = await env.DB.prepare('SELECT * FROM device_tokens WHERE enabled = ? AND wallet_address = ?').bind(1, storedValue).all<DeviceTokenRow>()
+        devices = results ?? []
+      } else {
+        const { results } = await env.DB.prepare('SELECT * FROM device_tokens WHERE enabled = ?').bind(1).all<DeviceTokenRow>()
+        devices = results ?? []
+      }
+      let sentCount = 0
+      let failedCount = 0
+      let disabledCount = 0
+      for (let i = 0; i < devices.length; i += EXPO_PUSH_CHUNK_SIZE) {
+        const chunk = devices.slice(i, i + EXPO_PUSH_CHUNK_SIZE)
+        const tickets = await sendExpoPushChunk(chunk.map((d) => ({ to: d.expo_push_token, title, body: message })))
+        if (tickets === null || tickets.length !== chunk.length) {
+          // Transport failure or a malformed reply: the whole chunk
+          // counts as failed, and the next chunk still goes out.
+          failedCount += chunk.length
+          continue
+        }
+        for (let j = 0; j < chunk.length; j++) {
+          const ticket = tickets[j]
+          if (ticket.status === 'ok') {
+            sentCount += 1
+          } else {
+            failedCount += 1
+            if (expoTicketIsDeadToken(ticket)) {
+              await env.DB.prepare('UPDATE device_tokens SET enabled = ? WHERE id = ?').bind(0, chunk[j].id).run()
+              disabledCount += 1
+            }
+          }
+        }
+      }
+      const finalStatus = failedCount === 0 ? 'sent' : sentCount === 0 ? 'failed' : 'partial'
+      if (notificationId !== null) {
+        await env.DB.prepare('UPDATE notifications SET status = ?, sent_count = ?, failed_count = ?, sent_at = ? WHERE id = ?').bind(finalStatus, sentCount, failedCount, now, notificationId).run()
+      }
+      await audit(env, authed, 'notification.send', `push "${title}" to ${targetType}${storedValue ? ` ${storedValue}` : ''}: ${sentCount} sent, ${failedCount} failed, ${disabledCount} dead tokens disabled`)
+      return json({
+        ok: true,
+        id: notificationId,
+        status: finalStatus,
+        sentCount,
+        failedCount,
+        totalDevices: devices.length,
+        disabledTokens: disabledCount,
+        note: devices.length === 0 ? 'No enabled devices matched the target — nothing was sent.' : undefined,
+      })
+    }
+    if (path === '/api/admin/notifications' && req.method === 'GET') {
+      const { results } = await env.DB.prepare('SELECT * FROM notifications ORDER BY created_at DESC, id DESC LIMIT 50').all()
+      return json({ notifications: results ?? [] })
+    }
+    if (path === '/api/admin/push/devices' && req.method === 'GET') {
+      const { results } = await env.DB.prepare('SELECT * FROM device_tokens ORDER BY created_at DESC, id DESC LIMIT 100').all<DeviceTokenRow>()
+      const devices = (results ?? []).map((d) => ({
+        id: d.id,
+        platform: d.platform,
+        wallet_address: shortenWallet(d.wallet_address),
+        expo_push_token: truncatePushToken(d.expo_push_token),
+        enabled: d.enabled === 1 ? 1 : 0,
+        app_version: d.app_version,
+        last_seen_at: d.last_seen_at ?? d.created_at ?? null,
+        created_at: d.created_at,
+      }))
+      return json({ devices })
+    }
+
+    // POST /api/admin/push/devices/:id/enabled — flip one device's push
+    // on/off from the Notifications page (added with the page; worker 2
+    // built the send/history/devices endpoints but not this one). The
+    // admin session gate above applies. Only the truncated token is
+    // ever returned by the devices list, so toggling by id never
+    // exposes a full token.
+    const pushDeviceEnabledMatch = /^\/api\/admin\/push\/devices\/(\d+)\/enabled$/.exec(path)
+    if (pushDeviceEnabledMatch && req.method === 'POST') {
+      const body = await readJson(req)
+      const enabled = body.enabled === 1 || body.enabled === true
+        ? 1
+        : body.enabled === 0 || body.enabled === false
+          ? 0
+          : null
+      if (enabled === null) return json({ error: 'enabled must be 0 or 1' }, 400)
+      const id = Number(pushDeviceEnabledMatch[1])
+      const row = await env.DB.prepare('SELECT * FROM device_tokens WHERE id = ?').bind(id).first()
+      if (!row) return json({ error: 'device not found' }, 404)
+      await env.DB.prepare('UPDATE device_tokens SET enabled = ? WHERE id = ?').bind(enabled, id).run()
+      await audit(env, authed, 'push.device.enabled', `device ${id} push ${enabled === 1 ? 'enabled' : 'disabled'}`)
+      return json({ ok: true, id, enabled })
     }
 
     // ---- App Releases ----

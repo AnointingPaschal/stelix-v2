@@ -64,6 +64,13 @@ import { deriveLockNotifications } from '../lib/notifications';
 import { fmtDateTime } from '../lib/format';
 import { AppHeader, BottomNav } from '../components/AppShell';
 import * as Clipboard from 'expo-clipboard';
+import * as Linking from 'expo-linking';
+import {
+  decidePushToggle,
+  ensurePushRegistration,
+  getPushPermission,
+  requestPushPermission,
+} from '../lib/pushNotifications';
 import { BottomSheet, Btn, Card, NetworkSheet, OptionSheet, RiskNote, centeredContent } from '../components/ui';
 
 const AUTO_LOCK_OPTIONS = [0, 1, 5, 15];
@@ -82,7 +89,7 @@ interface NotifRow {
 }
 
 export default function Settings() {
-  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains } = useApp();
+  const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains, address } = useApp();
   const insets = useSafeAreaInsets();
   // This screen is both the Settings tab (re-exported by
   // (tabs)/settings.tsx) and the /settings stack route. useSegments
@@ -125,6 +132,54 @@ export default function Settings() {
   // alerts as the Notifications screen (see lib/notifications.ts).
   const [notifOpen, setNotifOpen] = useState(false);
   const [readDerived, setReadDerived] = useState<string[]>([]);
+  // Push notifications toggle — turning on asks the phone permission
+  // first (it can only be asked once by the system); turning on with
+  // a denied permission stays off and points at phone settings.
+  const [pushHint, setPushHint] = useState('');
+  const [pushNeedsSystem, setPushNeedsSystem] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushPlatform = Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'web';
+
+  async function onPushToggle(v: boolean) {
+    if (pushBusy) return;
+    if (!v) {
+      updateSettings({ pushEnabled: false });
+      setPushHint('');
+      setPushNeedsSystem(false);
+      // Tell the server once, so it never sends to this device again.
+      void ensurePushRegistration({ walletAddress: address, platform: pushPlatform, enabled: false });
+      return;
+    }
+    setPushBusy(true);
+    setPushHint('');
+    setPushNeedsSystem(false);
+    const permission = await getPushPermission();
+    const decision = decidePushToggle({ turningOn: true, permission });
+    if (decision.needsSystemSettings) {
+      setPushHint('Notifications are off in your phone settings — turn them on there first.');
+      setPushNeedsSystem(true);
+      setPushBusy(false);
+      return;
+    }
+    let finalPermission = permission;
+    if (decision.needsPermissionRequest) {
+      finalPermission = await requestPushPermission();
+      if (finalPermission !== 'granted') {
+        setPushHint(
+          finalPermission === 'denied'
+            ? 'Notifications are off in your phone settings — turn them on there first.'
+            : 'Notifications were not turned on.',
+        );
+        setPushNeedsSystem(finalPermission === 'denied');
+        setPushBusy(false);
+        return;
+      }
+    }
+    updateSettings({ pushEnabled: true });
+    setPushHint('Notifications are on — you will get alerts when money moves.');
+    void ensurePushRegistration({ walletAddress: address, platform: pushPlatform, enabled: true });
+    setPushBusy(false);
+  }
   // Clear cache / About — inline confirmation / sheet, no Alert.
   const [cacheMsg, setCacheMsg] = useState('');
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -329,6 +384,23 @@ export default function Settings() {
             <Switch value={settings.maturityReminders} onValueChange={(v) => updateSettings({ maturityReminders: v })} trackColor={{ true: COLORS.mint }} />
           </Row>
           <Divider />
+          <Row icon={<Bell size={18} color={COLORS.text} />} title="Push notifications" sub={pushPlatform === 'web' ? 'Not available on web' : 'Alerts on your phone when money moves'}>
+            <Switch
+              value={settings.pushEnabled}
+              disabled={pushBusy || pushPlatform === 'web'}
+              onValueChange={(v) => void onPushToggle(v)}
+              trackColor={{ true: COLORS.mint }}
+            />
+          </Row>
+          {pushHint ? (
+            <Text style={styles.pushHint}>{pushHint}</Text>
+          ) : null}
+          {pushNeedsSystem ? (
+            <Pressable onPress={() => void Linking.openSettings()} hitSlop={8}>
+              <Text style={styles.pushLink}>Open phone settings</Text>
+            </Pressable>
+          ) : null}
+          <Divider />
           <Row icon={<Paintbrush size={18} color={COLORS.text} />} title="Hide spam tokens" sub={settings.hideSpam ? 'On' : 'Off'}>
             <Switch value={settings.hideSpam} onValueChange={(v) => updateSettings({ hideSpam: v })} trackColor={{ true: COLORS.mint }} />
           </Row>
@@ -462,8 +534,8 @@ export default function Settings() {
             <Text style={styles.formHint}>
               Alerts are derived from your locks and appear here when you open the app: target at 50% / 80% / 100%,
               target hit and auto-sell result, trailing-stop activation, maturity at 7 days / 1 day / 1 hour, break
-              cooling-off, and security events. Stelix does not send push notifications yet — nothing arrives while
-              the app is closed.
+              cooling-off, and security events. They also arrive on your phone when push notifications are turned
+              on in Settings.
             </Text>
           </View>
         </BottomSheet>
@@ -535,6 +607,8 @@ const styles = StyleSheet.create({
   notifRow: { alignItems: 'flex-start', borderBottomColor: COLORS.border, borderBottomWidth: 1, flexDirection: 'row', gap: 10, paddingVertical: 12 },
   notifTitle: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
   notifUnread: { backgroundColor: COLORS.mintSoft, borderRadius: 12, marginHorizontal: -8, paddingHorizontal: 8 },
+  pushHint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, paddingBottom: 8, paddingLeft: 52 },
+  pushLink: { color: COLORS.mintDark, fontSize: 13, fontWeight: '700', paddingBottom: 8, paddingLeft: 52 },
   root: { backgroundColor: COLORS.bg, flex: 1 },
   row: { alignItems: 'center', flexDirection: 'row', gap: 12, paddingVertical: 12 },
   rowIcon: {

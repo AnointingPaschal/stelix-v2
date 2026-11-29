@@ -22,6 +22,8 @@ import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { fmtNum, fmtUsd } from '../lib/format';
 import { getSignerForChain } from '../lib/signer';
+import { recordBroadcastTx } from '../lib/localHistory';
+import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../lib/activityAlerts';
 import { getChain } from '../lib/chains';
 import { getProvider } from '../lib/balances';
 import {
@@ -355,6 +357,32 @@ export default function Bridge() {
     setMintGas(null);
     setElapsed(0);
     setPollError('');
+    // Record the burn in the local ledger (type 'bridge') so the
+    // receipt poller tracks it, the incoming-receive check knows this
+    // USDC movement was the user's own bridge, and the "Bridge sent"
+    // alert fires exactly once (the poller's confirm uses the same
+    // dedupe key, so it cannot double-fire).
+    await recordBroadcastTx({
+      hash: res.hash,
+      chain: source.id,
+      wallet: address,
+      type: 'bridge',
+      tokenSymbol: 'USDC',
+      tokenAddress: source.usdcAddress,
+      amount: String(amt),
+      amountRaw: feeSplit ? feeSplit.burnAmount.toString() : (amountRaw?.toString() ?? '0'),
+      from: address,
+      to: CCTP_V2_ADDRESSES.tokenMessenger,
+      timestamp: Date.now(),
+    });
+    void fireActivityAlert(
+      buildBridgeSentAlert({
+        hash: res.hash,
+        amount: fmtNum(amt, 2),
+        symbol: 'USDC',
+        destName: dest.name,
+      }),
+    );
     addTx({
       id: res.hash,
       hash: res.hash,
@@ -406,6 +434,16 @@ export default function Bridge() {
   async function onMintSigned(res: SignTxResult) {
     if (!dest || receiveHuman === null) return;
     setMintHash(res.hash);
+    // The USDC has arrived on the destination — alert once, keyed on
+    // the burn hash (the mint has its own hash, the bridge is one).
+    void fireActivityAlert(
+      buildBridgeReceivedAlert({
+        burnHash: burnHash ?? res.hash,
+        amount: fmtNum(receiveHuman, 2),
+        symbol: 'USDC',
+        destName: dest.name,
+      }),
+    );
     addTx({
       id: res.hash,
       hash: res.hash,

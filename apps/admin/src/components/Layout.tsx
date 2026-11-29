@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Activity, ChevronsLeft, ChevronsRight, Coins, Droplets, KeyRound, LayoutDashboard, Link2, LogOut,
+  Activity, Bell, ChevronsLeft, ChevronsRight, Coins, Droplets, KeyRound, LayoutDashboard, Link2, LogOut,
   Megaphone, Menu, Package, Percent, Code2, Radar, Rocket, ScrollText, Search, Settings, Settings2, ShieldCheck, Users, Wallet, Wrench, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -21,6 +21,7 @@ const links: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/fees', label: 'Fees and Limits', icon: Percent },
   { to: '/api-keys', label: 'API Keys', icon: KeyRound },
   { to: '/announcements', label: 'Announcements', icon: Megaphone },
+  { to: '/notifications', label: 'Notifications', icon: Bell },
   { to: '/releases', label: 'Releases', icon: Package },
   { to: '/config', label: 'App Config and Releases', icon: Settings },
   { to: '/maintenance', label: 'Maintenance Mode', icon: Wrench },
