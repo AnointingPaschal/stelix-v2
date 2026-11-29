@@ -470,7 +470,11 @@ function mapExplorerTx(raw: ExplorerTx, chain: ChainConfig, address: string): Tx
 /* Only token transfers are visible this way — native coin sends    */
 /* leave no log. Public nodes rate-limit eth_getLogs hard, so the   */
 /* page size halves on a limit error (5000 -> 100 blocks) instead   */
-/* of failing outright.                                              */
+/* of failing outright. A batch that fails for another reason       */
+/* (timeout, network) is retried once, then the walk returns the    */
+/* rows found so far — a slow connection shows real history instead */
+/* of an empty error screen. Only a failure before any row is found */
+/* still throws.                                                     */
 /* ------------------------------------------------------------------ */
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -505,10 +509,14 @@ interface RpcLog {
 }
 
 /** Single JSON-RPC call. Throws an Error whose message carries the
- *  node's error code (e.g. -32005 limit exceeded) when it fails. */
+ *  node's error code (e.g. -32005 limit exceeded) when it fails.
+ *  30s abort: the log scan walks up to 100 pages over slow mobile
+ *  links, and a 15s abort killed the whole scan on a single slow
+ *  batch (2026-11-29) — History showed an empty error screen on a
+ *  wallet with real on-chain activity. */
 async function rpcCall(rpcUrl: string, method: string, params: unknown[]): Promise<unknown> {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15_000);
+  const t = setTimeout(() => ctrl.abort(), 30_000);
   try {
     const res = await fetch(rpcUrl, {
       method: 'POST',
@@ -678,8 +686,15 @@ export async function fetchRpcLogHistory(
       toBlock: `0x${tb.toString(16)}`,
     });
     let batchLogs: RpcLog[][];
-    try {
-      batchLogs = await Promise.all(
+    // One batch, fetched as a unit. A slow connection must not turn
+    // real history into an empty error screen: a batch that fails for
+    // a reason other than a limit error (timeout, network) gets one
+    // retry, and if that fails too the walk stops and returns the rows
+    // found so far. Only when nothing was found at all does the
+    // failure still throw, so the screen can report honestly instead
+    // of showing "no transactions" as if it were fact.
+    const fetchBatch = async (): Promise<RpcLog[][]> =>
+      Promise.all(
         batch.map(async ({ fromBlock, toBlock: tb }) => {
           const range = hexRange(fromBlock, tb);
           // Two topic-filtered queries, no contract-address filter:
@@ -696,12 +711,26 @@ export async function fetchRpcLogHistory(
           ];
         }),
       );
+    try {
+      batchLogs = await fetchBatch();
     } catch (e) {
       if (isRpcLimitError(e) && pageSize > 100) {
         pageSize = Math.max(100, Math.floor(pageSize / 2));
         continue;
       }
-      throw e;
+      try {
+        batchLogs = await fetchBatch();
+      } catch (e2) {
+        if (isRpcLimitError(e2) && pageSize > 100) {
+          pageSize = Math.max(100, Math.floor(pageSize / 2));
+          continue;
+        }
+        if (out.length > 0) {
+          out.sort((a, b) => b.at - a.at);
+          return out;
+        }
+        throw e2;
+      }
     }
     pages += batch.length;
     toBlock = batch[batch.length - 1].fromBlock - 1;

@@ -29,6 +29,7 @@ import { getSignerForChain } from '../../lib/signer';
 import { listRecentBridgeTxs, recordBroadcastTx, type LocalTxRecord } from '../../lib/localHistory';
 import { buildBridgeReceivedAlert, buildBridgeSentAlert, fireActivityAlert } from '../../lib/activityAlerts';
 import { getChain, getChainDisplayName } from '../../lib/chains';
+import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { getProvider, loadImportedTokens, type ImportedToken } from '../../lib/balances';
 import {
   applyBridgeFee,
@@ -1578,7 +1579,7 @@ function NormalBridgeForm() {
                     if (!disabled) pickLifiChain(c.id);
                   }}
                 >
-                  <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={36} fallbackTone="light" />
+                  <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={36} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(c.id) ?? undefined} />
                   <View style={styles.pickMid}>
                     <Text style={styles.pickName}>{getChainDisplayName(c, availableChains)}</Text>
                     <Text style={styles.pickSub}>Any token</Text>

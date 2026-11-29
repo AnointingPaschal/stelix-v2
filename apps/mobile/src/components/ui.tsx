@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, ChevronLeft, X } from 'lucide-react-native';
 import { COLORS, FONT, RADIUS, SHADOW } from '../theme';
 import { buildNetworkOptions, selectableChain } from '../lib/networkPicker';
+import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { useApp } from '../store/AppContext';
 import { TokenLogo } from './TokenLogo';
 
@@ -322,8 +323,10 @@ export interface SheetOption {
   badge?: string;
   /** Logo shown at the left of the row instead of the dot (chain rows
    *  pass the chain's native asset: chainId + native symbol, address
-   *  '' — the TokenLogo resolves the chain logo). Rows without a logo
-   *  keep the dot, unchanged. */
+   *  '' — the chain logo comes from trustWalletNativeLogoUrl, passed
+   *  as an explicit logoUrl, because the resolver returns the TOKEN
+   *  logo for a native asset (on Arc that is the USDC "$", not the
+   *  chain "A"). Rows without a logo keep the dot, unchanged. */
   logo?: { chainId: string; symbol: string };
 }
 
@@ -358,7 +361,7 @@ export function OptionSheet({
           }}
         >
           {o.logo ? (
-            <TokenLogo chainId={o.logo.chainId} address="" symbol={o.logo.symbol} size={28} fallbackTone="light" />
+            <TokenLogo chainId={o.logo.chainId} address="" symbol={o.logo.symbol} size={28} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(o.logo.chainId) ?? undefined} />
           ) : (
             <View style={[styles.optionDot, o.disabled && styles.optionDotDisabled]} />
           )}

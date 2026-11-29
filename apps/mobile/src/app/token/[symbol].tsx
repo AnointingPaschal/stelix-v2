@@ -52,6 +52,7 @@ import { resolveTokenRef } from '../../lib/tokenResolve';
 import { addImportedToken, removeImportedToken } from '../../lib/balances';
 import { setTokenVisibility } from '../../lib/importToken';
 import { getChain, getChainDisplayName, VAULT_NOT_DEPLOYED_MESSAGE } from '../../lib/chains';
+import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { getSignerForChain } from '../../lib/signer';
 import {
   getPoolPrice,
@@ -942,7 +943,7 @@ export default function TokenDetail() {
             <View style={styles.headLogoWrap}>
               <TokenLogo chainId={chainId} address={address} symbol={sym} size={36} logoUrl={storeToken?.logoUrl} />
               <View style={styles.headChainBadge}>
-                <TokenLogo chainId={chainId} address="" symbol={tokenChain.nativeSymbol} size={16} fallbackTone="light" />
+                <TokenLogo chainId={chainId} address="" symbol={tokenChain.nativeSymbol} size={16} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(chainId) ?? undefined} />
               </View>
             </View>
             <View style={styles.headTokenText}>

@@ -207,10 +207,12 @@ export const CIRCLE_STATUS_MESSAGES: Record<CircleStatus, string> = {
   'expo-go':
     'This wallet is not available right now.',
   'not-configured':
-    'This wallet is not set up yet. Please check back later.',
+    'This wallet is not available right now.',
   'sdk-missing':
     'This wallet is not available right now.',
-  ready: 'Circle is ready.',
+  // Ready renders nothing: the screen never names the service or its
+  // setup state (silent rule) — the card just shows the wallet.
+  ready: '',
 };
 
 /**
@@ -1277,8 +1279,14 @@ export const CIRCLE_USDC_ARC_MAINNET = '0x36000000000000000000000000000000000000
 export function buildSetPinChallengeRequest(
   userId: string,
   accountType: CircleAccountType = CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
+  blockchain: string = CIRCLE_ARC_MAINNET,
 ): Record<string, unknown> {
-  return { type: 'SET_PIN', userId, accountType };
+  // The initialize challenge needs the blockchain too: the Worker
+  // rejects a challenge with no blockchain, so every PIN setup failed
+  // with "blockchain must be ARC-TESTNET or ARC" until this was added
+  // (2026-11-29) — the wallet could never be created because the PIN
+  // could never be set.
+  return { type: 'SET_PIN', userId, accountType, blockchain };
 }
 
 /** POST /api/circle/challenges body for a CREATE_WALLET challenge.

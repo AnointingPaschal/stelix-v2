@@ -116,10 +116,13 @@ describe('decideCircleSupport', () => {
     expect(d.message).not.toMatch(/expo go/i);
   });
 
-  it('unconfigured beats sdk-missing: no App ID means "set up Circle"', () => {
+  it('unconfigured beats sdk-missing: no App ID means "not available"', () => {
     const d = decideCircleSupport({ isWeb: false, isExpoGo: false, configured: false, sdkAvailable: false });
     expect(d.status).toBe('not-configured');
-    expect(d.message).toMatch(/not set up yet/i);
+    // Silent rule (2026-11-29): user-facing text never names setup
+    // state or explains how anything works — just "not available".
+    expect(d.message).toMatch(/not available right now/i);
+    expect(d.message).not.toMatch(/set up/i);
   });
 
   it('configured but no SDK means sdk-missing', () => {
@@ -259,11 +262,13 @@ describe('challenge payload shapes', () => {
       type: 'SET_PIN',
       userId: 'user-1',
       accountType: 'SCA',
+      blockchain: CIRCLE_ARC_MAINNET,
     });
     expect(buildSetPinChallengeRequest('user-1', 'EOA')).toEqual({
       type: 'SET_PIN',
       userId: 'user-1',
       accountType: 'EOA',
+      blockchain: CIRCLE_ARC_MAINNET,
     });
   });
 

@@ -16,6 +16,7 @@ import { useApp } from '../../store/AppContext';
 import { fetchCandles, fetchTokenMarketData, type Candle } from '../../lib/prices';
 import { fmtDateTime, fmtNum, fmtPrice, fmtUsd, timeLeft } from '../../lib/format';
 import { getChain, getChainDisplayName, getVaultDeploymentStatus } from '../../lib/chains';
+import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { getSignerForChain } from '../../lib/signer';
 import {
   breakPenaltyTokens,
@@ -325,7 +326,7 @@ export default function LockDetail() {
         <View style={styles.lockHeadText}>
           <Text style={styles.title}>{lock.id}</Text>
           <View style={styles.subRow}>
-            <TokenLogo chainId={lock.chainId} address="" symbol={chain.nativeSymbol} size={16} fallbackTone="light" />
+            <TokenLogo chainId={lock.chainId} address="" symbol={chain.nativeSymbol} size={16} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(lock.chainId) ?? undefined} />
             <Text style={styles.sub}>
               {fmtNum(lock.amountRemaining)} {lock.tokenSymbol} · {getChainDisplayName(chain, availableChains)} · {lock.status.replace('-', ' ')}
             </Text>

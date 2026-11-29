@@ -53,7 +53,11 @@ type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 // USDC image) from before 'arc-mainnet' was added to the Trust Wallet
 // folder map. Bumping the key drops every stale entry so the next
 // resolve re-runs against the fixed map.
-const CACHE_KEY = 'stelix_token_logos_v2';
+// v3: the native-asset rule changed (2026-11-29) — v2 entries stored
+// the CHAIN logo for the native asset (Arc "A" on the USDC row). The
+// native asset now resolves to the TOKEN logo via CoinGecko, so every
+// v2 entry must be dropped, not trusted.
+const CACHE_KEY = 'stelix_token_logos_v3';
 const FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const NONE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const FETCH_TIMEOUT_MS = 8000;
@@ -61,14 +65,15 @@ const FETCH_TIMEOUT_MS = 8000;
 /** Trust Wallet asset-repo folder per Stelix chain id. */
 export const TRUSTWALLET_CHAIN_FOLDER: Record<string, string> = {
   arc: 'arc',
-  // Arc Mainnet maps to the same Trust Wallet folder: the native gas
-  // asset on Arc is USDC, so without this entry the native-logo path
-  // fell through to the CoinGecko 'usd-coin' image and every chain
-  // row showed the blue USDC "$" logo instead of the Arc network
-  // logo (navy circle, white A — verified live 2026-11-29 from
+  // Arc Mainnet maps to the same Trust Wallet folder. This map is for
+  // CHAIN logos only: call sites that show a network (the chain pill,
+  // chain picker, Network rows, chain badges) pass
+  // trustWalletNativeLogoUrl(chainId) as an explicit logoUrl. The
+  // native-asset resolver deliberately does NOT use this map — on Arc
+  // the native asset IS USDC, so the USDC token row must show the
+  // USDC "$" (CoinGecko 'usd-coin'), not the Arc network logo (navy
+  // circle, white A — verified live 2026-11-29 from
   // raw.githubusercontent.com/trustwallet/assets, blockchains/arc).
-  // The USDC *token* is unaffected: it resolves by its contract
-  // address, not through this folder.
   'arc-mainnet': 'arc',
   bnb: 'smartchain',
   base: 'base',
@@ -447,10 +452,15 @@ export async function resolveTokenLogo(
     return { url, source };
   };
 
-  // --- Native asset: Trust Wallet info logo, then CoinGecko coin image.
+  // --- Native asset: the TOKEN's own logo, never the chain logo.
+  // Trust Wallet's info/logo.png is the NETWORK logo (Arc's navy "A"),
+  // but on Arc the native asset IS USDC — the USDC row, the portfolio
+  // chip and the Circle row must show the USDC "$", not the chain "A".
+  // CoinGecko's native-coin image is the token logo (USDC "$", ETH
+  // diamond, BNB coin). Chain badges use trustWalletNativeLogoUrl
+  // directly at the call site (AppShell pill, chain picker, Network
+  // rows) and never go through this path.
   if (isNative) {
-    const tw = trustWalletNativeLogoUrl(canonical);
-    if (tw && (await verifyImageUrl(tw, fetchImpl))) return finish(tw, 'trustwallet');
     const chain = getChain(canonical);
     const cgId = opts.nativeCoingeckoId ?? NATIVE_COINGECKO_ID[chain.nativeSymbol];
     if (cgId) {

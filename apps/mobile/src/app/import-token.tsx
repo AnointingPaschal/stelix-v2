@@ -45,7 +45,7 @@ import {
 } from '../lib/importToken';
 import { searchTokens, type DiscoverToken } from '../lib/discover';
 import { fetchDexScreenerToken } from '../lib/prices';
-import { fetchFactoryLogo, resolveTokenLogo } from '../lib/tokenLogos';
+import { fetchFactoryLogo, resolveTokenLogo, trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { findRegistryToken, isRegistryTokenHidden, registryHiddenKeys } from '../lib/adminSync';
 import { BottomSheet, Btn, Card, ScreenHeader, Skeleton } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
@@ -473,7 +473,7 @@ export default function ImportTokenScreen() {
                 accessibilityLabel={getChainDisplayName(c, usableChains)}
                 accessibilityState={{ selected }}
               >
-                <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={26} fallbackTone="light" />
+                <TokenLogo chainId={c.id} address="" symbol={c.nativeSymbol} size={26} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(c.id) ?? undefined} />
               </Pressable>
             );
           })}

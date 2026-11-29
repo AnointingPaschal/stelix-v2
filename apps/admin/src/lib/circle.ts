@@ -490,10 +490,18 @@ export function validateCircleChallengeInput(input: unknown): { value: CircleCha
     }
   }
 
-  if (typeof p.blockchain !== 'string' || !(CIRCLE_BLOCKCHAINS as readonly string[]).includes(p.blockchain)) {
-    errors.push('blockchain must be ARC-TESTNET or ARC — Circle is Arc-only for now')
+  // Blockchain: Arc-only. Absent = 'ARC' — the PIN-setup (initialize)
+  // request never carried one, so every PIN setup was rejected with
+  // the error below and no Circle wallet could ever be created
+  // (2026-11-29). An explicitly wrong value still errors.
+  let blockchain: CircleBlockchain = 'ARC'
+  if (p.blockchain !== undefined) {
+    if (typeof p.blockchain === 'string' && (CIRCLE_BLOCKCHAINS as readonly string[]).includes(p.blockchain)) {
+      blockchain = p.blockchain as CircleBlockchain
+    } else {
+      errors.push('blockchain must be ARC-TESTNET or ARC — Circle is Arc-only for now')
+    }
   }
-  const blockchain = p.blockchain as CircleBlockchain | undefined
 
   const userId = typeof p.userId === 'string' ? p.userId.trim() : ''
   // Token path (social / email login): the login userToken identifies

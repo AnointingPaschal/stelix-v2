@@ -210,15 +210,18 @@ describe('resolveTokenLogo', () => {
     );
   });
 
-  it('resolves the native BNB logo from the Trust Wallet info folder', async () => {
+  it('resolves the native BNB logo from CoinGecko, not the Trust Wallet chain logo', async () => {
+    // The native TOKEN logo: BNB the coin (CoinGecko 'binancecoin'),
+    // never the network's info/logo.png — that is the chain logo and
+    // belongs on chain badges, passed as an explicit logoUrl.
+    const bnbImage = 'https://coin-images.coingecko.com/coins/images/825/large/binance-coin-logo.png';
     const { fetch } = stubFetch({
-      'raw.githubusercontent.com': { status: 200, contentType: 'image/png' },
+      'api.coingecko.com': { status: 200, body: { image: { large: bnbImage } } },
+      'coin-images.coingecko.com': { status: 200, contentType: 'image/png' },
     });
     const r = await resolveTokenLogo('bnb', '', { fetchImpl: fetch });
-    expect(r.source).toBe('trustwallet');
-    expect(r.url).toBe(
-      'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/smartchain/info/logo.png',
-    );
+    expect(r.source).toBe('coingecko');
+    expect(r.url).toBe(bnbImage);
   });
 
   it('caches: the second resolve makes no further fetches', async () => {
@@ -299,22 +302,26 @@ describe('Stelix sources (registry + on-chain factory)', () => {
   });
 });
 
-describe('Arc chain logo: the chain shows the Arc logo, not the USDC logo', () => {
+describe('Arc: chain logo vs native-token logo', () => {
   it('Arc Mainnet maps to the Trust Wallet arc folder', () => {
     expect(trustWalletNativeLogoUrl('arc-mainnet')).toBe(
       'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/arc/info/logo.png',
     );
   });
 
-  it('the Arc Mainnet native asset resolves to the Trust Wallet Arc logo, not CoinGecko USDC', async () => {
+  it('the Arc Mainnet native asset resolves to the CoinGecko USDC logo, not the chain logo', async () => {
+    // On Arc the native asset IS USDC, so the USDC row must show the
+    // USDC "$" (CoinGecko 'usd-coin'). The Arc "A" is the NETWORK
+    // logo — it belongs on the chain pill and chain badges, passed as
+    // an explicit logoUrl, never on a token row.
+    const usdcImage = 'https://coin-images.coingecko.com/coins/images/6319/large/usd-coin-usdc.png';
     const { fetch } = stubFetch({
-      'raw.githubusercontent.com': { status: 200, contentType: 'image/png' },
+      'api.coingecko.com': { status: 200, body: { image: { large: usdcImage } } },
+      'coin-images.coingecko.com': { status: 200, contentType: 'image/png' },
     });
     const r = await resolveTokenLogo('arc-mainnet', '', { fetchImpl: fetch });
-    expect(r.source).toBe('trustwallet');
-    expect(r.url).toBe(
-      'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/arc/info/logo.png',
-    );
-    expect(r.url).not.toContain('coingecko');
+    expect(r.source).toBe('coingecko');
+    expect(r.url).toBe(usdcImage);
+    expect(r.url).not.toContain('trustwallet');
   });
 });

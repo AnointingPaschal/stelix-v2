@@ -19,13 +19,14 @@ import { COLORS } from '../theme';
 import { useCircleWallet } from '../store/CircleWalletContext';
 import { useAppOptional } from '../store/AppContext';
 import { getChain, getChainDisplayName } from '../lib/chains';
+import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { fetchBalances, type TokenBalance } from '../lib/balances';
 import { isValidEvmAddress } from '../lib/wallet';
 import { fmtNum, fmtUsd } from '../lib/format';
 import { CIRCLE_AUTH_METHOD_LABELS, type CircleSocialProvider } from '../lib/circle';
 import { isCircleUsycYieldVisible, USYC_YIELD_UNAVAILABLE_BODY, USYC_YIELD_UNAVAILABLE_TITLE } from '../lib/circleTokens';
 import { GATEWAY_CHAINS } from '../lib/gateway';
-import { Btn, Card, Chip, EmptyState, RiskNote, ScreenHeader, Skeleton, centeredContent } from '../components/ui';
+import { Btn, Card, EmptyState, RiskNote, ScreenHeader, Skeleton, centeredContent } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 
 export default function CircleWalletScreen() {
@@ -237,18 +238,6 @@ export default function CircleWalletScreen() {
     }
   }
 
-  const statusTone = circle.ready ? 'mint' : circle.status === 'checking' ? 'muted' : 'amber';
-  const statusLabel =
-    circle.status === 'ready'
-      ? 'Ready'
-      : circle.status === 'checking'
-        ? 'Checking…'
-        : circle.status === 'web'
-          ? 'Not on web'
-          : circle.status === 'not-configured'
-            ? 'Not set up'
-            : 'Not available';
-
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
       <ScrollView
@@ -271,15 +260,7 @@ export default function CircleWalletScreen() {
                 nothing to back up or lose.
               </Text>
             </View>
-            <Chip label={statusLabel} tone={statusTone} />
           </View>
-          <Text style={styles.status}>{circle.statusMessage}</Text>
-          {circle.backendConfigured === false ? (
-            <Text style={styles.warn}>Circle is not set up yet.</Text>
-          ) : null}
-          {circle.backendConfigured === true ? (
-            <Text style={styles.ok}>Circle is set up.</Text>
-          ) : null}
         </Card>
 
         <Card>
@@ -607,10 +588,10 @@ export default function CircleWalletScreen() {
           <Text style={styles.cardTitle}>What this wallet cannot do</Text>
           <Text style={styles.cardBody}>
             This wallet cannot sell automatically. To sell automatically when a price target is hit, lock your
-            tokens in the Vault — locking is not available on Arc yet.
+            tokens in the Vault.
           </Text>
           <View style={styles.networkRow}>
-            <TokenLogo chainId={arc.id} address="" symbol={arc.nativeSymbol} size={20} fallbackTone="light" />
+            <TokenLogo chainId={arc.id} address="" symbol={arc.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(arc.id) ?? undefined} />
             <Text style={styles.cardBody}>Network: {getChainDisplayName(arc)}</Text>
           </View>
         </Card>
@@ -665,7 +646,6 @@ const styles = StyleSheet.create({
   root: { backgroundColor: COLORS.bg, flex: 1 },
   row: { alignItems: 'flex-start', flexDirection: 'row', gap: 10 },
   rowMid: { flex: 1 },
-  status: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 10 },
   tokenBalance: { color: COLORS.text, fontSize: 13, fontWeight: '700', textAlign: 'right' },
   tokenMid: { flex: 1, minWidth: 0 },
   tokenName: { color: COLORS.textMuted, fontSize: 12, marginTop: 1 },

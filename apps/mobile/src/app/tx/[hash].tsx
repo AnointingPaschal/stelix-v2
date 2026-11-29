@@ -20,6 +20,7 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { Skeleton } from '../../components/ui';
 import { useApp } from '../../store/AppContext';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName } from '../../lib/chains';
+import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { fmtDateTime, fmtNum, fmtUsd, shortAddress } from '../../lib/format';
 import type { TxRecord } from '../../lib/history';
 
@@ -243,7 +244,7 @@ export default function TransactionDetail() {
             </Row>
             <Row label="Network">
               <View style={styles.networkValue}>
-                <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
+                <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(chain.id) ?? undefined} />
                 <Text style={styles.value}>
                   {getChainDisplayName(chain, availableChains)}
                 </Text>
