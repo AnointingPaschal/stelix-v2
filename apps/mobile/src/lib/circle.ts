@@ -1435,6 +1435,121 @@ export async function getCircleConfig(): Promise<CircleConfigResponse | null> {
 }
 
 // ---------------------------------------------------------------------------
+// Wallet-creation confirmation — the createWallet challenge MUST NOT
+// be trusted to the SDK callback alone.
+//
+// ROOT CAUSE (2026-11-30, browser proof task 4e6f8fe3, web): tapping
+// "Create Arc Wallet" opened Circle's PIN prompt, the PIN was
+// accepted, the prompt closed — and the button spun forever (~3 min
+// x2, no error, no timeout). The wallets WERE created at Circle
+// both times (D1 circle_challenges: createWallet 17:30:07Z ->
+// wallet 17:30:52Z; createWallet 17:34:05Z -> wallet 17:34:46Z;
+// GET /api/circle/wallets lists three LIVE SCA wallets for that
+// test user). The app never learned: the Web SDK
+// (@circle-fin/w3s-pw-web-sdk 1.1.11) only invokes the execute()
+// callback on an `onComplete` / `onError` postMessage — its `onClose`
+// branch closes the modal and unsubscribes WITHOUT invoking the
+// callback, and its 10s network-error timeout is disarmed after the
+// first execute (`receivedResponseFromService` is set on the first
+// onFrameReady and never reset). So when Circle's service closes the
+// prompt without a result, the execute promise never settles and
+// `executeChallengeWithSdk` has no timeout of its own.
+//
+// Fix: confirm creation against the authoritative source — the
+// wallet list — instead of the callback alone. Poll while the
+// execute is pending; a newly-appeared wallet resolves immediately,
+// an execute failure still surfaces its real error (after one final
+// list, in case the wallet was created anyway), and an overall cap
+// throws a plain message instead of spinning forever.
+// ---------------------------------------------------------------------------
+
+/** How often the wallet list is re-read while a createWallet
+ *  challenge is pending (Circle took ~45s to deploy the SCA wallet
+ *  in the 2026-11-30 proof). */
+export const AWAIT_WALLET_CREATION_POLL_MS = 10_000;
+/** Overall cap on waiting for a created wallet to appear. The
+ *  execute promise itself is user-paced (the PIN prompt stays open
+ *  while the user types), so this only bounds the silent case. */
+export const AWAIT_WALLET_CREATION_TIMEOUT_MS = 300_000;
+
+export interface AwaitWalletCreationArgs {
+  /** The execute promise for the createWallet challenge. It settles
+   *  when the SDK reports back — or never, on web, when Circle's
+   *  service closes the prompt without a result. */
+  execute: Promise<string>;
+  /** Re-list the user's wallets from the Worker (each call is
+   *  bounded by circleApi's own 15s timeout, so a poll can never
+   *  hang the loop). */
+  listWallets: () => Promise<CircleWallet[]>;
+  /** Wallet ids that already existed before the challenge — the
+   *  created one must not be among them. */
+  beforeIds: ReadonlySet<string>;
+  /** How often to re-list while pending. Defaults to
+   *  AWAIT_WALLET_CREATION_POLL_MS. */
+  pollMs?: number;
+  /** Overall cap. Defaults to AWAIT_WALLET_CREATION_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Injectable clock for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Wait for a createWallet challenge to produce a wallet. Returns
+ * the newly-appeared wallet as soon as the list shows it (without
+ * waiting for the execute callback), or null when the execute
+ * resolved first (the caller then lists once more, as before).
+ * Throws the execute error when the execute failed and no wallet
+ * appeared, and a plain "could not be confirmed" error when the cap
+ * is hit with no wallet — never spins forever.
+ */
+export async function awaitWalletCreation(args: AwaitWalletCreationArgs): Promise<CircleWallet | null> {
+  const pollMs = args.pollMs ?? AWAIT_WALLET_CREATION_POLL_MS;
+  const timeoutMs = args.timeoutMs ?? AWAIT_WALLET_CREATION_TIMEOUT_MS;
+  const sleep = args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  let executeError: unknown = null;
+  let executeResolved = false;
+  let executeSettled = false;
+  // Attach both handlers up front: a rejection here is always
+  // observed (never an unhandled rejection), even when the wallet
+  // appears first and the caller never awaits the execute.
+  args.execute.then(
+    () => {
+      executeResolved = true;
+      executeSettled = true;
+    },
+    (e) => {
+      executeError = e;
+      executeSettled = true;
+    },
+  );
+  const startedAt = Date.now();
+  // Polling loop by design: each iteration is one bounded list call.
+  for (;;) {
+    let list: CircleWallet[] = [];
+    try {
+      list = await args.listWallets();
+    } catch {
+      // A failed poll is not a verdict — keep waiting until the cap.
+      list = [];
+    }
+    const created = list.find((w) => !args.beforeIds.has(w.id));
+    if (created) return created;
+    if (executeSettled) {
+      if (executeResolved) return null;
+      throw executeError instanceof Error
+        ? executeError
+        : new Error('Could not create the wallet. Try again.');
+    }
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new Error(
+        'The wallet could not be confirmed. It may have been created — check your wallets and try again if it is not there.',
+      );
+    }
+    await sleep(pollMs);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Challenge request builders — the intent the Worker turns into a
 // Circle server-API challenge. Pure functions, unit-tested.
 // ---------------------------------------------------------------------------

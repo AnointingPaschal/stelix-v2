@@ -20,6 +20,7 @@ import {
   CIRCLE_USDC_ARC_MAINNET,
   DEFAULT_CIRCLE_AUTH_METHODS,
   WORKER_CHALLENGE_TYPE,
+  awaitWalletCreation,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
   buildSetPinChallengeRequest,
@@ -62,6 +63,7 @@ import {
   verifyCircleOtp,
   visibleCircleAuthMethods,
   type CircleSdk,
+  type CircleWallet,
 } from '../circle';
 
 jest.mock('@circle-fin/w3s-pw-react-native-sdk', () => ({
@@ -1023,5 +1025,119 @@ describe('parseCircleSignInCredentials (Task 3 — public IDs + presence map, ne
     expect(parsed?.smtpPort).toBeNull();
     const stringPort = parseCircleSignInCredentials({ smtpPort: '587' });
     expect(stringPort?.smtpPort).toBeNull();
+  });
+});
+
+describe('awaitWalletCreation (2026-11-30 — createWallet callback never fires on web)', () => {
+  const wallet = (id: string): CircleWallet => ({
+    id,
+    address: '0x3837340b6a0f85fab1ed8a9987e09944330c053e',
+    blockchain: CIRCLE_ARC_MAINNET,
+    state: 'LIVE',
+    accountType: 'SCA',
+  });
+  // The sleep never actually waits in tests — the poll loop advances
+  // on list calls alone.
+  const noSleep = () => Promise.resolve();
+
+  it('returns the newly-appeared wallet even when the execute promise never settles', async () => {
+    const never = new Promise<string>(() => {});
+    const lists: CircleWallet[][] = [[], [wallet('new-id')]];
+    const listWallets = jest.fn(async () => lists.shift() ?? []);
+    const created = await awaitWalletCreation({
+      execute: never,
+      listWallets,
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+    expect(listWallets).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores wallets that already existed before the challenge', async () => {
+    const never = new Promise<string>(() => {});
+    const old = wallet('old-id');
+    const lists: CircleWallet[][] = [[old], [old, wallet('new-id')]];
+    const listWallets = jest.fn(async () => lists.shift() ?? []);
+    const created = await awaitWalletCreation({
+      execute: never,
+      listWallets,
+      beforeIds: new Set(['old-id']),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+  });
+
+  it('returns null when the execute resolves first and no new wallet appears (normal path)', async () => {
+    const created = await awaitWalletCreation({
+      execute: Promise.resolve(''),
+      listWallets: async () => [],
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created).toBeNull();
+  });
+
+  it('rethrows the execute error when it fails and no wallet appears', async () => {
+    await expect(
+      awaitWalletCreation({
+        execute: Promise.reject(new Error('Circle challenge did not complete (status: FAILED).')),
+        listWallets: async () => [],
+        beforeIds: new Set(),
+        pollMs: 1,
+        timeoutMs: 60_000,
+        sleep: noSleep,
+      }),
+    ).rejects.toThrow('Circle challenge did not complete');
+  });
+
+  it('still returns the wallet when the execute fails but the wallet was created anyway', async () => {
+    const created = await awaitWalletCreation({
+      execute: Promise.reject(new Error('Network error')),
+      listWallets: async () => [wallet('new-id')],
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+  });
+
+  it('throws a plain could-not-be-confirmed error at the cap instead of spinning forever', async () => {
+    await expect(
+      awaitWalletCreation({
+        execute: new Promise<string>(() => {}),
+        listWallets: async () => [],
+        beforeIds: new Set(),
+        pollMs: 1,
+        timeoutMs: 0,
+        sleep: noSleep,
+      }),
+    ).rejects.toThrow('could not be confirmed');
+  });
+
+  it('a failed poll is not a verdict — keeps waiting until the cap', async () => {
+    const never = new Promise<string>(() => {});
+    const lists: (CircleWallet[] | Error)[] = [new Error('offline'), [wallet('new-id')]];
+    const listWallets = jest.fn(async () => {
+      const next = lists.shift();
+      if (next instanceof Error) throw next;
+      return next ?? [];
+    });
+    const created = await awaitWalletCreation({
+      execute: never,
+      listWallets,
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
   });
 });

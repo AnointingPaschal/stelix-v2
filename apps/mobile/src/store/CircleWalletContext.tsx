@@ -38,6 +38,7 @@ import {
   CIRCLE_LINKED_METHODS_KEY,
   CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
   DEFAULT_CIRCLE_AUTH_METHODS,
+  awaitWalletCreation,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
   buildSetPinChallengeRequest,
@@ -633,6 +634,19 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       await executeChallenge(challenge);
       setPinSet(true);
       await recordLinked('pin', 'PIN');
+      // The initialize challenge created the first wallet — list it
+      // now, or the screen keeps saying "No Circle wallet on this
+      // device yet" and funnels the user into Create Arc Wallet for
+      // a duplicate (2026-11-30 browser proof). Best-effort: PIN
+      // setup itself already succeeded, so a failed list must not
+      // fail it — the wallets refresh on the next list.
+      try {
+        const list = await listWalletsForSession(session);
+        setWallets(list);
+        await persistWallets(list);
+      } catch {
+        // Keep the last-known list; the next refresh picks it up.
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'PIN setup did not work. Try again.';
       setError(msg);
@@ -852,10 +866,26 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     setError(null);
     try {
       const session = await ensureUser();
+      // Snapshot first: the confirmation below must only count a
+      // wallet that did not exist before this challenge.
+      const before = await listWalletsForSession(session);
+      const beforeIds = new Set(before.map((w) => w.id));
       const challenge = await createCircleChallenge(
         withLoginAuth(buildCreateWalletChallengeRequest(session.userId, CIRCLE_ARC_MAINNET), session),
       );
-      await executeChallenge(challenge);
+      // Do NOT await the execute callback alone: on web the Web
+      // SDK's execute() callback never fires for a createWallet
+      // challenge when Circle's service closes the prompt without a
+      // result — the wallet is still created at Circle (~45s in the
+      // 2026-11-30 proof) while the app spins forever. Poll the
+      // wallet list instead: a newly-appeared wallet resolves
+      // immediately, and the 5-minute cap throws a plain message
+      // instead of hanging. See awaitWalletCreation in lib/circle.ts.
+      await awaitWalletCreation({
+        execute: executeChallenge(challenge),
+        listWallets: () => listWalletsForSession(session),
+        beforeIds,
+      });
       const list = await listWalletsForSession(session);
       setWallets(list);
       await persistWallets(list);
