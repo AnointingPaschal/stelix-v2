@@ -62,13 +62,23 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
    *  presence says nothing — gate on the wallet itself. */
   const circle = useCircleWalletOptional();
   const hasCircleWallet = circle?.activeWallet != null;
+  /** While the kind is 'circle' but the persisted Circle wallet list
+   *  has not loaded yet, the wallet is unknown — the header must not
+   *  show the custodial address (or the chain picker) for a moment
+   *  before the Circle wallet settles in. The address pill shows the
+   *  empty state and the chain pill already shows the fixed Arc
+   *  badge: the kind is known, only the wallet list is still
+   *  loading. A 'circle' kind whose list loads with no wallet falls
+   *  back to the custodial wallet below, never a blank forever. */
+  const circleWalletsLoading =
+    activeWalletKind === 'circle' && circle != null && !circle.walletsLoaded;
   /** The Circle wallet is the active wallet only when the kind says
    *  so AND a Circle wallet actually exists on this device — a
    *  'circle' kind with no wallet yet falls back to the custodial
    *  wallet instead of showing an empty address. */
   const isCircleActive = activeWalletKind === 'circle' && hasCircleWallet;
   const circleAddress = circle?.activeWallet?.address ?? '';
-  const displayAddress = isCircleActive && circleAddress ? circleAddress : address;
+  const displayAddress = isCircleActive && circleAddress ? circleAddress : circleWalletsLoading ? '' : address;
   const arc = getChain('arc-mainnet');
   const { width } = useWindowDimensions();
   const isNarrow = width < 360;
@@ -99,11 +109,12 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           </Text>
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
-        {isCircleActive ? (
+        {(isCircleActive || circleWalletsLoading) ? (
           <View style={styles.netPill}>
             {/* Circle wallet: strictly Arc, no chain switch — the pill
                 is a fixed Arc badge (no press, no chevron), never a
-                picker. */}
+                picker. Shown as soon as the kind is 'circle', even
+                while the wallet list is still loading. */}
             <TokenLogo chainId={arc.id} address="" symbol={arc.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(arc.id) ?? undefined} />
             <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(arc, availableChains)}</Text>
           </View>

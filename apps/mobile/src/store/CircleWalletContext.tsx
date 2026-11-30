@@ -187,6 +187,12 @@ export interface CircleState {
   /** True once the Circle PIN has been set in this session. */
   pinSet: boolean;
   wallets: CircleWallet[];
+  /** True once the persisted wallet list has loaded (first mount
+   *  only — a latch, never reset). Home and the header gate on this
+   *  while the kind is 'circle': until the list has loaded, the
+   *  wallet is unknown, and rendering the custodial wallet would
+   *  flash the wrong wallet for a moment. */
+  walletsLoaded: boolean;
   /** The Arc Circle wallet in use: an Arc SCA wallet first (what
    *  new wallets are), then an Arc EOA wallet (legacy — keeps
    *  working), then any Arc wallet, then the first wallet. Both
@@ -433,6 +439,11 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
   const [userId, setUserId] = useState<string | null>(null);
   const [pinSet, setPinSet] = useState(false);
   const [wallets, setWallets] = useState<CircleWallet[]>([]);
+  /** Latch: true once the persisted wallet list has loaded on mount.
+   *  The list loads before the network probe (see the mount effect)
+   *  so this settles on a local-storage read, not a network round
+   *  trip. */
+  const [walletsLoaded, setWalletsLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unifiedBalance, setUnifiedBalance] = useState<{ available: string; total: string } | null>(null);
@@ -497,12 +508,23 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     }
   }, []);
 
-  // Probe once on mount, and restore the last-known wallet addresses
-  // (identifiers only — balances and session are always re-read live).
+  // Restore the last-known wallet addresses first (identifiers
+  // only — balances and session are always re-read live), then probe
+  // once on mount. The wallets are a local-storage read, so they
+  // settle before any network round trip — and the walletsLoaded
+  // latch lets Home and the header hold a blank instead of flashing
+  // the custodial wallet while the kind is 'circle' and the list is
+  // still unknown. (Before this, the probe ran first and the wallets
+  // loaded only after it, so a 'circle' Home rendered custodial for
+  // seconds on a slow connection.) loadPersistedWallets never throws
+  // (it catches internally and returns []), so the latch always
+  // settles.
   useEffect(() => {
     void (async () => {
+      const persisted = await loadPersistedWallets();
+      setWallets(persisted);
+      setWalletsLoaded(true);
       await refreshStatus();
-      setWallets(await loadPersistedWallets());
       try {
         const rawLinked = await kvGet(CIRCLE_LINKED_METHODS_KEY);
         setLinkedMethods(parseLinkedMethods(rawLinked ? JSON.parse(rawLinked) : null));
@@ -1478,6 +1500,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       userId,
       pinSet,
       wallets,
+      walletsLoaded,
       activeWallet,
       busy,
       error,
@@ -1509,7 +1532,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       status, statusMessage, checking, backendConfigured, authMethods, visibleAuthMethods,
       authMethod, loginIdentity, emailLogin, circleArc, circleUsycYield, circleProducts,
       signInCredentials, linkedMethods, userId, pinSet,
-      wallets, activeWallet, busy, error, unifiedBalance, unifiedBalanceLoading,
+      wallets, walletsLoaded, activeWallet, busy, error, unifiedBalance, unifiedBalanceLoading,
       gatewayWithdrawal, gatewayWithdrawalLoading,
       refreshStatus, ensureUser,
       loginWithSocial, loginWithEmailStart, loginWithEmailVerify, loginWithEmailCancel,

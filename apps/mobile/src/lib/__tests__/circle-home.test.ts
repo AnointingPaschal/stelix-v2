@@ -217,3 +217,29 @@ describe('tab screens follow the active wallet', () => {
     expect(src('src/app/import.tsx')).toContain("setActiveWalletKind('custodial')");
   });
 });
+
+describe('Circle wallet loading never flashes the custodial wallet', () => {
+  it('Home holds a blank while the kind is circle and the wallet list has not loaded yet', () => {
+    const text = src(HOME);
+    expect(text).toContain('circleWalletsLoading');
+    expect(text).toContain('!circle.walletsLoaded');
+    expect(text).toMatch(/if \(circleWalletsLoading\) return <View style=\{styles\.root\} \/>;/);
+  });
+
+  it('the provider exposes walletsLoaded and loads the persisted wallets before the network probe', () => {
+    const text = src('src/store/CircleWalletContext.tsx');
+    expect(text).toContain('walletsLoaded: boolean');
+    expect(text).toContain('setWalletsLoaded(true)');
+    expect(text).toMatch(
+      /const persisted = await loadPersistedWallets\(\);[\s\S]{0,120}setWalletsLoaded\(true\);[\s\S]{0,120}await refreshStatus\(\);/,
+    );
+  });
+
+  it("a circle kind whose list loads with no wallet still falls back to the custodial Home", () => {
+    const text = src(HOME);
+    // The blank is only while loading; the Circle branch still
+    // requires a wallet, so no-wallet falls through below.
+    expect(text).toMatch(/const isCircle = isCircleWalletKind\(activeWalletKind\) && circle\?\.activeWallet != null/);
+    expect(text).toMatch(/if \(isCircle\) return <CircleHome \/>;/);
+  });
+});

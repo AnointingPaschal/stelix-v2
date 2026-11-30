@@ -654,6 +654,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // showed the wrong chain's assets "instantly" and the user
       // waited for the live refresh to fix it.
       if (chainRef.current.id !== chain.id || addressRef.current !== address) return;
+      // A failed read must never blank My Assets: when the fetch
+      // errored and returned no rows (the native balance read failed
+      // — an RPC timeout on a slow connection), keep the painted rows
+      // (known defaults / last-known cache) and surface the error
+      // instead. The list is never empty while the refresh runs, and
+      // it must not end up empty because the refresh failed — the
+      // first load showed USDC + STX, later loads showed "No tokens
+      // yet" after exactly this overwrite. The Circle provider's
+      // refreshWallets already follows the same rule (a failed refresh
+      // keeps the last-known list).
+      if (res.error && res.tokens.length === 0) {
+        setBalancesError(res.error);
+        setError(res.error);
+        return;
+      }
       // Balances come back with locked: 0 (the RPC layer does not know
       // about locks) — keep the locked figures refreshLocks filled in,
       // or a balance refresh would silently zero the Locked split.

@@ -455,3 +455,20 @@ describe('AppContext chain-switch wiring (fix 11)', () => {
     expect(text).toContain('balancesCacheRef.current.get(balanceCacheKey(address, chain.id))');
   });
 });
+
+describe('Fix 13 — a failed balance refresh never blanks My Assets', () => {
+  it('refreshBalances keeps the painted rows when the fetch errors with no rows', () => {
+    const text = src('src/store/AppContext.tsx');
+    const refresh = text.slice(text.indexOf('const refreshBalances = useCallback'));
+    expect(refresh).toContain('if (res.error && res.tokens.length === 0)');
+    // The guard sits after the stale-refresh guard and returns before
+    // setTokens: the error is surfaced, the rows stay.
+    expect(refresh.indexOf('if (res.error && res.tokens.length === 0)')).toBeGreaterThan(
+      refresh.indexOf('if (chainRef.current.id !== chain.id'),
+    );
+    expect(refresh.indexOf('if (res.error && res.tokens.length === 0)')).toBeLessThan(
+      refresh.indexOf('setTokens((prev)'),
+    );
+    expect(refresh).toMatch(/if \(res\.error && res\.tokens\.length === 0\)[\s\S]{0,300}setBalancesError\(res\.error\)[\s\S]{0,120}return;/);
+  });
+});

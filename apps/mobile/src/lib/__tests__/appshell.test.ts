@@ -224,3 +224,19 @@ describe('Wallets sheet: Circle row only when a Circle wallet exists', () => {
     expect(text).not.toContain("router.push('/circle')");
   });
 });
+
+describe('header honours the Circle kind while the wallet list loads', () => {
+  it('the address pill shows the empty state, not the custodial address, while the Circle wallets load', () => {
+    const text = src(SHELL);
+    expect(text).toContain('circleWalletsLoading');
+    expect(text).toContain('!circle.walletsLoaded');
+    expect(text).toMatch(
+      /const displayAddress = isCircleActive && circleAddress \? circleAddress : circleWalletsLoading \? '' : address;/,
+    );
+  });
+
+  it('the chain pill already shows the fixed Arc badge while the Circle wallets load', () => {
+    const text = src(SHELL);
+    expect(text).toMatch(/{\(isCircleActive \|\| circleWalletsLoading\) \? \(/);
+  });
+});
