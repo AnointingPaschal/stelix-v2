@@ -59,6 +59,7 @@ import {
   setActiveWalletId as setStoredActiveWalletId,
   type WalletMeta,
 } from '../lib/wallet';
+import { ACTIVE_WALLET_KIND_KEY, parseActiveWalletKind, type ActiveWalletKind } from '../lib/activeWalletKind';
 import { kvGet, kvSet } from '../lib/storage';
 import { parseStoredSettings, SETTINGS_KEY, type AppSettings } from '../lib/settings';
 import {
@@ -136,6 +137,15 @@ interface AppState {
   wallets: WalletMeta[];
   /** Id of the active wallet (see lib/wallet.ts walletIdFor). */
   activeWalletId: string | null;
+  /** Which wallet the Home screen and header show: the custodial
+   *  wallet (default) or the Circle wallet (Arc only, no chain
+   *  switch). Persisted — the app reopens on the wallet the user
+   *  was last using. */
+  activeWalletKind: ActiveWalletKind;
+  /** Switch the Home screen and header between the custodial wallet
+   *  and the Circle wallet. Switching to a custodial wallet via
+   *  switchWallet also sets this to 'custodial'. */
+  setActiveWalletKind: (kind: ActiveWalletKind) => void;
   /** Switch to another saved wallet (balances, locks, history and
    *  signing follow it). */
   switchWallet: (id: string) => Promise<void>;
@@ -221,6 +231,9 @@ interface AppState {
   /** Admin History controls from /api/sync (mode, RPC endpoint,
    *  on-device cache). Defaults until the first sync serves them. */
   historySettings: HistorySettings;
+  /** Admin-managed RPC nodes from /api/sync (RPC Nodes page).
+   *  Tried first for on-chain history, in the admin's order. */
+  rpcNodes: RpcNodeEntry[];
   /** ARC gate for the Circle wallet from /api/sync (admin-controlled,
    *  default OFF — see lib/circleTokens.ts). The custodial Arc assets
    *  view lists ARC only when this is on with a valid address. */
@@ -266,6 +279,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [address, setAddress] = useState('');
   const [wallets, setWallets] = useState<WalletMeta[]>([]);
   const [activeWalletId, setActiveWalletIdState] = useState<string | null>(null);
+  /** Which wallet the Home screen and header show. 'custodial' is
+   *  the default and the only value before the user ever picks the
+   *  Circle wallet — a fresh install never opens on Circle. */
+  const [activeWalletKind, setActiveWalletKindState] = useState<ActiveWalletKind>('custodial');
+  const setActiveWalletKind = useCallback((kind: ActiveWalletKind) => {
+    setActiveWalletKindState(kind);
+    void kvSet(ACTIVE_WALLET_KIND_KEY, kind);
+  }, []);
   const [solanaAddress, setSolanaAddress] = useState('');
   const [chain, setChainState] = useState<ChainConfig>(DEFAULT_CHAIN);
   const [availableChains, setAvailableChains] = useState<ChainConfig[]>(ACTIVE_CHAINS);
@@ -771,6 +792,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const stored = await kvGet(SETTINGS_KEY);
         if (!cancelled && stored) setSettings(parseStoredSettings(stored));
+        // Which wallet the user was last using (custodial by default
+        // — an unknown or missing value never opens on Circle).
+        const kindRaw = await kvGet(ACTIVE_WALLET_KIND_KEY);
+        if (!cancelled) setActiveWalletKindState(parseActiveWalletKind(kindRaw));
         const metas = await listWallets();
         if (!cancelled && metas.length > 0) {
           const active = await getActiveWalletMeta();
@@ -992,6 +1017,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setOnboarded(false);
     setAddress('');
     setSolanaAddress('');
+    // Back to the custodial wallet: a wipe / empty-device reset
+    // never leaves the app pointing at the Circle wallet.
+    setActiveWalletKindState('custodial');
+    void kvSet(ACTIVE_WALLET_KIND_KEY, 'custodial');
     setError(null);
     setBalancesError(null);
     setHistoryError(null);
@@ -1021,10 +1050,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveWalletIdState(meta.id);
     setAddress(meta.address);
     setSolanaAddress(meta.solanaAddress ?? '');
+    // Switching to a custodial wallet makes the custodial wallet
+    // the active one: the Home screen, header and chain switcher
+    // all follow it back from the Circle wallet.
+    setActiveWalletKind('custodial');
     // The [unlocked, address, chain.id] effect refreshes balances /
     // locks / history for the new wallet; imported tokens are per-wallet
     // (see refreshBalances), so nothing else needs resetting here.
-  }, []);
+  }, [setActiveWalletKind]);
 
   const removeWallet = useCallback(async (id: string) => {
     const { wallets: next, active } = await removeStoredWallet(id);
@@ -1044,7 +1077,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AppState>(
     () => ({
-      onboarded, unlocked, address, wallets, activeWalletId, switchWallet, removeWallet, refreshWallets,
+      onboarded, unlocked, address, wallets, activeWalletId, activeWalletKind, setActiveWalletKind, switchWallet, removeWallet, refreshWallets,
       solanaAddress, chainAddress, chain,
       availableChains, refreshChains, refreshAdmin,
       adminFees, announcements: visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
@@ -1053,18 +1086,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       networkMode, transactionActive, setTransactionActive,
       tokens, locks, history, allHistory, notifications, settings,
       discipline,
-      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
+      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, rpcNodes, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
       setOnboarded, setUnlocked, setAddress, setChain,
       addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
       setShowDust, refreshBalances, refreshLocks, refreshAll, resetState,
     }),
-    [onboarded, unlocked, address, wallets, activeWalletId, switchWallet, removeWallet, refreshWallets,
+    [onboarded, unlocked, address, wallets, activeWalletId, activeWalletKind, setActiveWalletKind, switchWallet, removeWallet, refreshWallets,
      solanaAddress, chainAddress, chain, availableChains, refreshChains, refreshAdmin,
      adminFees, visibleAnnouncements, appConfig, adminTokens, adminTokensSynced,
      maintenance, signingBlocked, maintenanceBlocksAppValue, adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,
-     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
+     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, rpcNodes, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
      setChain, addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
      refreshBalances, refreshLocks, refreshAll, resetState],
   );

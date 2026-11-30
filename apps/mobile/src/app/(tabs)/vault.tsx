@@ -13,10 +13,11 @@ import { fmtNum, fmtUsd } from '../../lib/format';
 import { tokenDetailRoute } from '../../lib/tokenResolve';
 import { Btn, BottomSheet, Card, EmptyState, SectionTitle, centeredContent } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
+import { CustodialOnly } from '../../components/CustodialOnly';
 import { LockCard } from '../../components/TokenRow';
 import { TokenLogo } from '../../components/TokenLogo';
 
-export default function VaultHub() {
+function VaultHubScreen() {
   const { locks, tokens, refreshLocks, vaultNote } = useApp();
   const insets = useSafeAreaInsets();
 
@@ -216,3 +217,14 @@ const styles = StyleSheet.create({
   },
   totalLabel: { color: COLORS.textOnNavyMuted, fontSize: 12, fontWeight: '700' },
 });
+
+/** Custodial-only screen: while the Circle wallet is the
+ *  active wallet this redirects to the Circle Home instead of
+ *  signing with the custodial key (see CustodialOnly). */
+export default function VaultHub() {
+  return (
+    <CustodialOnly>
+      <VaultHubScreen />
+    </CustodialOnly>
+  );
+}

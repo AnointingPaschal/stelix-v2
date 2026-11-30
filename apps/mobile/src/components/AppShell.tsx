@@ -29,7 +29,7 @@ import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { useCircleWalletOptional } from '../store/CircleWalletContext';
-import { getChainDisplayName } from '../lib/chains';
+import { getChain, getChainDisplayName } from '../lib/chains';
 import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { shortAddress } from '../lib/format';
 import { BottomSheet, NetworkSheet } from './ui';
@@ -39,9 +39,21 @@ import { TokenLogo } from './TokenLogo';
 /** Wallet pill + chain pill. With showBack, a back chevron sits at the
  *  left (stack screens) — the screen's own back button is removed so
  *  there is only one. The chain pill opens the existing NetworkSheet;
- *  the wallet pill opens the Wallets sheet (same rows as Home). */
+ *  the wallet pill opens the Wallets sheet (same rows as Home).
+ *
+ *  Active-wallet aware: when the Circle wallet is the active wallet
+ *  the pill shows the Circle address with the Arc logo, and the chain
+ *  pill becomes a fixed Arc badge — the Circle wallet is strictly
+ *  Arc, so there is no chain picker for it. The Wallets sheet lists
+ *  the custodial wallets and the Circle wallet together; tapping a
+ *  row switches the whole app (Home, header, tabs) to that wallet. */
 export function AppHeader({ showBack }: { showBack?: boolean }) {
-  const { address, wallets, activeWalletId, switchWallet, removeWallet, chain, availableChains } = useApp();
+  const { address, wallets, activeWalletId, activeWalletKind, setActiveWalletKind, switchWallet, removeWallet, chain, availableChains } = useApp();
+  const pathname = usePathname();
+  /** Outside the tab group a wallet switch lands back on Home, where
+   *  the newly active wallet is shown; inside the tabs the screens
+   *  re-render in place. */
+  const inTabs = pathname === '/' || pathname === '/(tabs)' || pathname.startsWith('/(tabs)/');
   /** Circle (Arc) wallet, if its provider is mounted — shown as its
    *  own row in the Wallets sheet below, with the Arc logo. It is
    *  Arc-only and has no chain switch of its own. The row (and its
@@ -50,6 +62,14 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
    *  presence says nothing — gate on the wallet itself. */
   const circle = useCircleWalletOptional();
   const hasCircleWallet = circle?.activeWallet != null;
+  /** The Circle wallet is the active wallet only when the kind says
+   *  so AND a Circle wallet actually exists on this device — a
+   *  'circle' kind with no wallet yet falls back to the custodial
+   *  wallet instead of showing an empty address. */
+  const isCircleActive = activeWalletKind === 'circle' && hasCircleWallet;
+  const circleAddress = circle?.activeWallet?.address ?? '';
+  const displayAddress = isCircleActive && circleAddress ? circleAddress : address;
+  const arc = getChain('arc-mainnet');
   const { width } = useWindowDimensions();
   const isNarrow = width < 360;
   const [netOpen, setNetOpen] = useState(false);
@@ -67,31 +87,45 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           </Pressable>
         ) : null}
         <Pressable style={styles.addrPill} onPress={() => setWalletsOpen(true)}>
-          <View style={styles.addrAvatar}>
-            <User size={14} color="#fff" />
-          </View>
+          {isCircleActive ? (
+            <TokenLogo chainId="arc-mainnet" address="" symbol="USDC" size={24} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(arc.id) ?? undefined} />
+          ) : (
+            <View style={styles.addrAvatar}>
+              <User size={14} color="#fff" />
+            </View>
+          )}
           <Text style={styles.addrText} numberOfLines={1}>
-            {address ? shortAddress(address, isNarrow ? 4 : 6) : 'No wallet yet'}
+            {displayAddress ? shortAddress(displayAddress, isNarrow ? 4 : 6) : 'No wallet yet'}
           </Text>
           <ChevronDown size={14} color={COLORS.textMuted} />
         </Pressable>
-        <Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>
-          {/* Chain pill shows the CHAIN logo, never the native-token
-              logo: on Arc the native asset is USDC, so resolving the
-              native token falls back to the USDC "$" image. The Trust
-              Wallet chain info logo is passed directly (no resolve,
-              no cache) — navy circle, white A on Arc. */}
-          <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(chain.id) ?? undefined} />
-          <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(chain, availableChains)}</Text>
-          <ChevronDown size={14} color={COLORS.textMuted} />
-        </Pressable>
+        {isCircleActive ? (
+          <View style={styles.netPill}>
+            {/* Circle wallet: strictly Arc, no chain switch — the pill
+                is a fixed Arc badge (no press, no chevron), never a
+                picker. */}
+            <TokenLogo chainId={arc.id} address="" symbol={arc.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(arc.id) ?? undefined} />
+            <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(arc, availableChains)}</Text>
+          </View>
+        ) : (
+          <Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>
+            {/* Chain pill shows the CHAIN logo, never the native-token
+                logo: on Arc the native asset is USDC, so resolving the
+                native token falls back to the USDC "$" image. The Trust
+                Wallet chain info logo is passed directly (no resolve,
+                no cache) — navy circle, white A on Arc. */}
+            <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" logoUrl={trustWalletNativeLogoUrl(chain.id) ?? undefined} />
+            <Text style={styles.netText} numberOfLines={1}>{getChainDisplayName(chain, availableChains)}</Text>
+            <ChevronDown size={14} color={COLORS.textMuted} />
+          </Pressable>
+        )}
       </View>
 
       <NetworkSheet visible={netOpen} onClose={() => setNetOpen(false)} />
 
       <BottomSheet visible={walletsOpen} onClose={() => { setWalletsOpen(false); setConfirmRemoveId(null); }} title="Wallets">
         {wallets.map((w, i) => {
-          const isActive = w.id === activeWalletId;
+          const isActive = activeWalletKind === 'custodial' && w.id === activeWalletId;
           const confirming = confirmRemoveId === w.id;
           return (
             <View key={w.id} style={styles.walletRow}>
@@ -102,6 +136,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
                     await Clipboard.setStringAsync(w.address);
                   } else {
                     await switchWallet(w.id);
+                    if (!inTabs) router.replace('/(tabs)');
                   }
                   setWalletsOpen(false);
                 }}
@@ -139,27 +174,36 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
           );
         })}
         {/* Circle wallet (Arc only) — held alongside the wallets
-            above. Shown only when a Circle wallet exists on this
-            device (see hasCircleWallet). Tapping opens the Circle
-            wallet screen; the Circle wallet has no chain switch and
-            never leaves Arc. */}
+            above, and switched to like one: tapping it makes the
+            Circle wallet the active wallet (Home, header and tabs
+            all follow it); tapping it while active copies its
+            address, like the custodial rows. Shown only when a
+            Circle wallet exists on this device (see hasCircleWallet).
+            It has no chain switch and never leaves Arc. */}
         {hasCircleWallet ? (
-          <Pressable
-            style={styles.walletRow}
-            onPress={() => {
-              setWalletsOpen(false);
-              router.push('/circle');
-            }}
-          >
-            <TokenLogo chainId="arc-mainnet" address="" symbol="USDC" size={36} fallbackTone="light" />
-            <View style={styles.walletMid}>
-              <Text style={styles.walletName}>Circle wallet</Text>
-              <Text style={styles.walletAddr}>
-                {circle?.activeWallet ? shortAddress(circle.activeWallet.address) : 'Arc only'}
-              </Text>
-            </View>
-            <ChevronRight size={16} color={COLORS.textMuted} />
-          </Pressable>
+          <View style={styles.walletRow}>
+            <Pressable
+              style={styles.walletRowMain}
+              onPress={async () => {
+                if (isCircleActive && circleAddress) {
+                  await Clipboard.setStringAsync(circleAddress);
+                } else {
+                  setActiveWalletKind('circle');
+                  if (!inTabs) router.replace('/(tabs)');
+                }
+                setWalletsOpen(false);
+              }}
+            >
+              <TokenLogo chainId="arc-mainnet" address="" symbol="USDC" size={36} fallbackTone="light" />
+              <View style={styles.walletMid}>
+                <Text style={styles.walletName}>Circle wallet</Text>
+                <Text style={styles.walletAddr}>
+                  {circle?.activeWallet ? shortAddress(circle.activeWallet.address) : 'Arc only'}
+                </Text>
+              </View>
+              {isCircleActive ? <Check size={16} color={COLORS.mintDark} /> : <ChevronRight size={16} color={COLORS.textMuted} />}
+            </Pressable>
+          </View>
         ) : null}
         <Pressable
           style={styles.walletRow}

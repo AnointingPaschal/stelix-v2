@@ -30,8 +30,10 @@ describe('History screen no-key hint', () => {
     expect(text).not.toContain('Add key in Settings');
     expect(text).not.toContain('isNoExplorerKeyError');
     expect(text).not.toContain('etherscan.io');
-    // A plain error line is still rendered for genuine load failures.
-    expect(text).toContain('historyError ?');
+    // A plain error line is still rendered for genuine load failures —
+    // via the branched shownError (the Circle wallet's error when it
+    // is active, the custodial error otherwise).
+    expect(text).toContain('shownError ?');
   });
 
   it('keeps tx rows linking to the tx detail screen', () => {

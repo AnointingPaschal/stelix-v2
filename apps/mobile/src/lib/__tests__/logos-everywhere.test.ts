@@ -85,7 +85,7 @@ describe('logo audit — owned surfaces', () => {
       /<TokenLogo chainId=\{chain\.id\} address="" symbol=\{chain\.nativeSymbol\}/,
     );
     expect(src('src/app/receive.tsx')).toMatch(
-      /<TokenLogo chainId=\{chain\.id\} address="" symbol=\{chain\.nativeSymbol\}/,
+      /<TokenLogo chainId=\{displayChain\.id\} address="" symbol=\{displayChain\.nativeSymbol\}/,
     );
   });
   it('Vault hub: lock cards and the Choose-a-token picker rows show token logos', () => {

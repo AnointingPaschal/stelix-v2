@@ -24,6 +24,9 @@ import { ArrowDownUp, ChevronDown } from 'lucide-react-native';
 import { ethers } from 'ethers';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
+import { useCircleWalletOptional } from '../../store/CircleWalletContext';
+import { isCircleWalletKind } from '../../lib/activeWalletKind';
+import { GatewaySendCard } from '../../components/GatewaySendCard';
 import { fmtNum, fmtUsd, shortAddress } from '../../lib/format';
 import { getSignerForChain } from '../../lib/signer';
 import { listRecentBridgeTxs, recordBroadcastTx, type LocalTxRecord } from '../../lib/localHistory';
@@ -108,7 +111,8 @@ function BridgeChainLogos({ chain, size = 44 }: { chain: CctpChain; size?: numbe
 }
 
 export default function Bridge() {
-  const { availableChains, chain, address, settings, adminFees, addTx, refreshBalances, circleProducts } = useApp();
+  const { availableChains, chain, address, settings, adminFees, addTx, refreshBalances, circleProducts, activeWalletKind } = useApp();
+  const circle = useCircleWalletOptional();
   const insets = useSafeAreaInsets();
 
   const chains = useMemo(() => supportedBridgeChains(availableChains), [availableChains]);
@@ -556,6 +560,36 @@ export default function Bridge() {
 
   const waitMins = Math.floor(elapsed / 60);
   const waitSecs = elapsed % 60;
+
+  // Circle wallet active: this tab is the Gateway send — the
+  // Circle wallet's cross-chain send. There is no custodial LI.FI
+  // bridge for it (its USDC lives on Arc and moves through the
+  // unified balance). Placed after every hook above, so the hook
+  // order never changes between renders.
+  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
+  if (isCircle) {
+    return (
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={[styles.inner, { paddingTop: 12 + insets.top, paddingBottom: 32 + insets.bottom }]}
+      >
+        <AppHeader />
+        <View style={styles.head}>
+          <Text style={styles.title}>Bridge</Text>
+          <Text style={styles.sub}>Send your dollars to any chain</Text>
+        </View>
+        <GatewaySendCard showAddFunds />
+        <Card style={styles.card}>
+          <Text style={styles.cardLabel}>YOUR BALANCE</Text>
+          <Text style={styles.sub}>
+            Add dollars from Arc to one balance you can use on any supported chain, then send them from here.
+          </Text>
+          <View style={{ height: 10 }} />
+          <Btn label="Manage your balance" variant="ghost" onPress={() => router.push({ pathname: '/circle', params: { section: 'gateway' } })} />
+        </Card>
+      </ScrollView>
+    );
+  }
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>

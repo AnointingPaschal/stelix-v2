@@ -10,20 +10,26 @@ import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
-import { getChainDisplayName } from '../lib/chains';
+import { useCircleWalletOptional } from '../store/CircleWalletContext';
+import { isCircleWalletKind } from '../lib/activeWalletKind';
+import { getChain, getChainDisplayName } from '../lib/chains';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
 import { TokenLogo } from '../components/TokenLogo';
 
 export default function Receive() {
-  const { chain, chainAddress, availableChains } = useApp();
+  const { chain, chainAddress, availableChains, activeWalletKind } = useApp();
+  const circle = useCircleWalletOptional();
   const insets = useSafeAreaInsets();
 
   const [copied, setCopied] = useState(false);
 
-  // The address shown is the address for the active chain: the derived
-  // Solana address on Solana, the EVM address everywhere else.
-  const displayAddress = chainAddress;
+  // Circle wallet active: the address shown is the Circle wallet's
+  // Arc address, and the chain is fixed to Arc — strictly Arc, no
+  // picker. Otherwise the active chain's custodial address.
+  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
+  const displayChain = isCircle ? getChain('arc-mainnet') : chain;
+  const displayAddress = isCircle ? circle?.activeWallet?.address ?? '' : chainAddress;
 
   async function copy() {
     if (!displayAddress) return;
@@ -38,8 +44,8 @@ export default function Receive() {
       <ScreenHeader title="Receive Assets" onBack={() => router.back()} />
 
       <View style={styles.chainPill}>
-        <TokenLogo chainId={chain.id} address="" symbol={chain.nativeSymbol} size={20} fallbackTone="light" />
-        <Text style={styles.chainText}>{getChainDisplayName(chain, availableChains)}</Text>
+        <TokenLogo chainId={displayChain.id} address="" symbol={displayChain.nativeSymbol} size={20} fallbackTone="light" />
+        <Text style={styles.chainText}>{getChainDisplayName(displayChain, availableChains)}</Text>
       </View>
 
       {displayAddress ? (
@@ -61,10 +67,10 @@ export default function Receive() {
       <Btn label={copied ? 'Copied' : 'Copy Address'} onPress={copy} disabled={!displayAddress} />
 
       <Card style={styles.warn}>
-        <Text style={styles.warnTitle}>Send only {getChainDisplayName(chain, availableChains)} assets to this address</Text>
+        <Text style={styles.warnTitle}>Send only {getChainDisplayName(displayChain, availableChains)} assets to this address</Text>
         <Text style={styles.warnBody}>
           Sending other assets will result in permanent loss.
-          {chain.kind === 'solana'
+          {displayChain.kind === 'solana'
             ? ' Solana uses base58 addresses — confirm the format matches before sending.'
             : ''}
         </Text>

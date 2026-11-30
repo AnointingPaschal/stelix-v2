@@ -23,6 +23,9 @@ import {
 } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
+import { useCircleWalletOptional } from '../../store/CircleWalletContext';
+import { isCircleWalletKind } from '../../lib/activeWalletKind';
+import CircleHome from '../../components/CircleHome';
 import { promptForPushPermissionOnce } from '../../lib/pushNotifications';
 import { fmtNum, fmtPct, fmtPrice, fmtUsd, shortAddress } from '../../lib/format';
 import { loadWatchlist, resolveWatchlistEntries, type WatchlistEntry } from '../../lib/watchlist';
@@ -44,7 +47,11 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
 
 export default function Home() {
-  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances, settings } = useApp();
+  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances, settings, activeWalletKind } = useApp();
+  const circle = useCircleWalletOptional();
+  /** The Circle wallet is the active wallet only when the kind says
+   *  so AND a Circle wallet actually exists on this device. */
+  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -170,6 +177,11 @@ export default function Home() {
   }
 
   const bal = (v: number) => (hidden ? '••••••' : fmtUsd(v));
+
+  // The Circle wallet gets its own Home (same shell, Circle
+  // products only — see components/CircleHome.tsx). The custodial
+  // Home below is untouched.
+  if (isCircle) return <CircleHome />;
 
   return (
     <ScrollView

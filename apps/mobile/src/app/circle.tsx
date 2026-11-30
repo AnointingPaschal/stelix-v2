@@ -10,9 +10,9 @@
  * never invented. This wallet alone cannot auto-sell; auto-sell
  * needs a Vault lock (see the Vault screen).
  */
-import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { router } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BadgeCheck, ShieldCheck, Wallet as WalletIcon } from 'lucide-react-native';
 import { COLORS } from '../theme';
@@ -25,9 +25,11 @@ import { isValidEvmAddress } from '../lib/wallet';
 import { fmtDateTime, fmtNum, fmtUsd } from '../lib/format';
 import { CIRCLE_AUTH_METHOD_LABELS, type CircleSocialProvider } from '../lib/circle';
 import { isCircleUsycYieldVisible, USYC_YIELD_UNAVAILABLE_BODY, USYC_YIELD_UNAVAILABLE_TITLE } from '../lib/circleTokens';
-import { GATEWAY_CHAINS, GATEWAY_WITHDRAWAL_DELAY_MS } from '../lib/gateway';
+import { GATEWAY_WITHDRAWAL_DELAY_MS } from '../lib/gateway';
 import { Btn, Card, EmptyState, RiskNote, ScreenHeader, Skeleton, centeredContent } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
+import { BottomNav } from '../components/AppShell';
+import { GatewaySendCard } from '../components/GatewaySendCard';
 
 export default function CircleWalletScreen() {
   const insets = useSafeAreaInsets();
@@ -61,8 +63,10 @@ export default function CircleWalletScreen() {
   const [sentHash, setSentHash] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [gwDepositAmount, setGwDepositAmount] = useState('');
-  const [gwSendAmount, setGwSendAmount] = useState('');
-  const [gwDest, setGwDest] = useState('ethereum');
+  // Deposit-card feedback — shared state the deposit handler writes
+  // (the "Use your dollars anywhere" card used to write it too, but
+  // that card now lives in components/GatewaySendCard.tsx with its
+  // own state).
   const [gwError, setGwError] = useState('');
   const [gwDone, setGwDone] = useState('');
   const [gwNote, setGwNote] = useState('');
@@ -248,44 +252,27 @@ export default function CircleWalletScreen() {
     }
   }
 
-  async function handleSendAnywhere() {
-    setGwError('');
-    setGwDone('');
-    const amt = parseFloat(gwSendAmount);
-    if (!(amt > 0)) {
-      setGwError('Enter an amount greater than 0.');
-      return;
+  // Deep-link sections from the Circle Home quick actions
+  // (Gateway / Bridge): the section param scrolls this page to
+  // the matching card once its position is measured. Best-effort
+  // — without a param, or before the layout lands, the page just
+  // shows from the top as before.
+  const { section } = useLocalSearchParams<{ section?: string }>();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const [gatewayY, setGatewayY] = useState<number | null>(null);
+  const [anywhereY, setAnywhereY] = useState<number | null>(null);
+  useEffect(() => {
+    const target = section === 'gateway' ? gatewayY : section === 'anywhere' ? anywhereY : null;
+    if (target !== null && target !== undefined) {
+      scrollRef.current?.scrollTo({ y: Math.max(0, target - 8), animated: true });
     }
-    const available = circle.unifiedBalance ? parseFloat(circle.unifiedBalance.available) : 0;
-    if (amt > available) {
-      setGwError(`You have ${fmtNum(available)} USDC available to use — add more to your balance first.`);
-      return;
-    }
-    const dest = GATEWAY_CHAINS.find((c) => c.id === gwDest);
-    setGwNote('Waiting for approval — this can take a minute or two. Keep the app open.');
-    try {
-      const res = await circle.sendUnifiedBalance({ destinationChainId: gwDest, amountUsdc: amt });
-      setGwNote('');
-      if (res.status === 'finalized') {
-        setGwDone(`Sent — your dollars are on ${dest?.name ?? 'the destination'} now.`);
-        setGwSendAmount('');
-      } else if (res.status === 'expired') {
-        setGwError('That attempt expired before it finished — nothing was sent. Try again.');
-      } else if (res.status === 'failed') {
-        setGwError('That send did not go through — nothing was sent. Try again.');
-      } else {
-        setGwDone('Sent — still confirming on the other side. Check your balance there in a minute.');
-        setGwSendAmount('');
-      }
-    } catch (e) {
-      setGwNote('');
-      setGwError(e instanceof Error ? e.message : 'Could not send. Nothing was sent.');
-    }
-  }
+  }, [section, gatewayY, anywhereY]);
 
   return (
+    <View style={styles.shell}>
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.inner, centeredContent, { paddingTop: 12 + insets.top, paddingBottom: 32 + insets.bottom }]}
@@ -525,6 +512,7 @@ export default function CircleWalletScreen() {
 
           {products.gateway ? (
           <>
+          <View onLayout={(e) => setGatewayY(e.nativeEvent.layout.y)}>
           <Card>
             <Text style={styles.cardTitle}>One balance, every chain</Text>
             <Text style={styles.cardBody}>
@@ -564,6 +552,13 @@ export default function CircleWalletScreen() {
               disabled={circle.busy || !gwDepositAmount}
               loading={circle.busy}
             />
+            {/* Deposit feedback — these states used to be rendered by
+                the "Use your dollars anywhere" card, which now lives in
+                GatewaySendCard with its own state; without these lines
+                a failed deposit would show nothing at all. */}
+            {gwError ? <Text style={styles.warn}>{gwError}</Text> : null}
+            {gwDone ? <Text style={styles.ok}>{gwDone}</Text> : null}
+            {gwNote ? <Text style={styles.hint}>{gwNote}</Text> : null}
             <Text style={styles.hint}>
               Taking dollars out of your balance back to a wallet takes up to 7 days.
             </Text>
@@ -632,50 +627,14 @@ export default function CircleWalletScreen() {
             {gwWithdrawError ? <Text style={styles.warn}>{gwWithdrawError}</Text> : null}
             {gwWithdrawDone ? <Text style={styles.ok}>{gwWithdrawDone}</Text> : null}
           </Card>
+          </View>
 
-          <Card>
-            <Text style={styles.cardTitle}>Use your dollars anywhere</Text>
-            <Text style={styles.cardBody}>
-              Send from your balance to any chain. You approve it with your Circle PIN, and it arrives in your
-              wallet on that chain.
-            </Text>
-            <Text style={styles.label}>SEND TO</Text>
-            <View style={styles.chipRow}>
-              {GATEWAY_CHAINS.map((c) => (
-                <TouchableOpacity
-                  key={c.id}
-                  style={[styles.destChip, gwDest === c.id && styles.destChipActive]}
-                  onPress={() => setGwDest(c.id)}
-                  disabled={circle.busy}
-                >
-                  <Text style={[styles.destChipText, gwDest === c.id && styles.destChipTextActive]}>{c.name}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={styles.label}>AMOUNT (USDC)</Text>
-            <TextInput
-              style={styles.input}
-              value={gwSendAmount}
-              onChangeText={setGwSendAmount}
-              placeholder="0.00"
-              placeholderTextColor={COLORS.textMuted}
-              keyboardType="decimal-pad"
-            />
-            {circle.unifiedBalance ? (
-              <Text style={styles.hint}>Available to use: {fmtNum(parseFloat(circle.unifiedBalance.available))} USDC</Text>
-            ) : null}
-            <Text style={styles.hint}>No fee — sending from Arc is free.</Text>
-            {gwError ? <Text style={styles.warn}>{gwError}</Text> : null}
-            {gwDone ? <Text style={styles.ok}>{gwDone}</Text> : null}
-            {gwNote ? <Text style={styles.hint}>{gwNote}</Text> : null}
-            <View style={styles.gap} />
-            <Btn
-              label={circle.busy ? 'Waiting for approval…' : 'Send'}
-              onPress={handleSendAnywhere}
-              disabled={circle.busy || !gwSendAmount}
-              loading={circle.busy}
-            />
-          </Card>
+          {/* "Use your dollars anywhere" lives in
+              components/GatewaySendCard.tsx (shared with the Bridge
+              tab when the Circle wallet is active). */}
+          <View onLayout={(e) => setAnywhereY(e.nativeEvent.layout.y)}>
+            <GatewaySendCard />
+          </View>
           </>
           ) : null}
 
@@ -709,6 +668,8 @@ export default function CircleWalletScreen() {
         <RiskNote text="Stelix cannot recover your PIN. Crypto prices can fall as well as rise. Only send funds you understand the risks of holding." />
       </ScrollView>
     </KeyboardAvoidingView>
+    <BottomNav />
+    </View>
   );
 }
 
@@ -718,17 +679,6 @@ const styles = StyleSheet.create({
   body: { color: COLORS.textMuted, fontSize: 14, lineHeight: 20, marginTop: 8 },
   cardBody: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 2 },
   cardTitle: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-  destChip: {
-    borderColor: COLORS.border,
-    borderRadius: 999,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  destChipActive: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
-  destChipText: { color: COLORS.text, fontSize: 13, fontWeight: '600' },
-  destChipTextActive: { color: '#FFFFFF' },
   gap: { height: 10 },
   hint: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 6 },
   iconWrap: {
@@ -756,6 +706,7 @@ const styles = StyleSheet.create({
   root: { backgroundColor: COLORS.bg, flex: 1 },
   row: { alignItems: 'flex-start', flexDirection: 'row', gap: 10 },
   rowMid: { flex: 1 },
+  shell: { backgroundColor: COLORS.bg, flex: 1 },
   tokenBalance: { color: COLORS.text, fontSize: 13, fontWeight: '700', textAlign: 'right' },
   tokenMid: { flex: 1, minWidth: 0 },
   tokenName: { color: COLORS.textMuted, fontSize: 12, marginTop: 1 },

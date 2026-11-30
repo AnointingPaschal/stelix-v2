@@ -50,6 +50,7 @@ import { findRegistryToken, isRegistryTokenHidden, registryHiddenKeys } from '..
 import { BottomSheet, Btn, Card, ScreenHeader, Skeleton } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 import { BottomNav } from '../components/AppShell';
+import { CustodialOnly } from '../components/CustodialOnly';
 
 /** One row in the import screen: a search hit (decimals unknown until
  *  activation) or an address preview (decimals known). */
@@ -81,7 +82,7 @@ function discoverRow(t: DiscoverToken, verified: boolean): ImportRow {
   };
 }
 
-export default function ImportTokenScreen() {
+function ImportTokenContent() {
   const { address: walletAddress, chain, availableChains, adminTokens, adminTokensSynced, refreshBalances } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -788,3 +789,14 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 12 },
   shell: { backgroundColor: COLORS.bg, flex: 1 },
 });
+
+/** Custodial-only screen: while the Circle wallet is the
+ *  active wallet this redirects to the Circle Home instead of
+ *  signing with the custodial key (see CustodialOnly). */
+export default function ImportTokenScreen() {
+  return (
+    <CustodialOnly>
+      <ImportTokenContent />
+    </CustodialOnly>
+  );
+}

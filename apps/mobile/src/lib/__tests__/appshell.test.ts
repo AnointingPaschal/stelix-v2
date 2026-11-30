@@ -57,13 +57,16 @@ describe('AppShell exports', () => {
     const text = src(SHELL);
     expect(text).toContain('NetworkSheet');
     expect(text).toContain('setNetOpen(true)');
-    expect(text).toContain('shortAddress(address');
+    // The pill shows the ACTIVE wallet's address: the Circle wallet's
+    // Arc address while it is active, the custodial address otherwise.
+    expect(text).toContain('shortAddress(displayAddress');
+    expect(text).toContain('isCircleActive');
     expect(text).toContain("useApp()");
   });
 
   it('AppHeader builds the Wallets sheet from useApp + Clipboard copy of the active address', () => {
     const text = src(SHELL);
-    expect(text).toMatch(/wallets, activeWalletId, switchWallet, removeWallet/);
+    expect(text).toMatch(/wallets, activeWalletId, activeWalletKind, setActiveWalletKind, switchWallet, removeWallet/);
     expect(text).toContain('Clipboard.setStringAsync(w.address)');
     expect(text).toContain('switchWallet(w.id)');
     expect(text).toContain('removeWallet(w.id)');
@@ -212,11 +215,12 @@ describe('Wallets sheet: Circle row only when a Circle wallet exists', () => {
     );
   });
 
-  it('when a Circle wallet exists the row is unchanged: Arc logo, address, chevron, /circle route', () => {
+  it('when a Circle wallet exists the row switches to it: Arc logo, address, checkmark when active — it is a real wallet switch, not a link to /circle', () => {
     const text = src(SHELL);
     expect(text).toContain('Circle wallet');
-    expect(text).toContain("router.push('/circle')");
+    expect(text).toContain("setActiveWalletKind('circle')");
     expect(text).toContain('chainId="arc-mainnet"');
-    expect(text).toContain('ChevronRight');
+    expect(text).toContain('Check');
+    expect(text).not.toContain("router.push('/circle')");
   });
 });

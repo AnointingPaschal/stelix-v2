@@ -58,13 +58,18 @@ describe('Circle wallet: lock UI hides when the Circle lock path is unavailable'
     expect(t).toMatch(
       /const circleLockUnavailable =\s*useCircleLock && !isCircleLockAvailable\(activeChain\.id, activeChain\.vaultContract\)/,
     );
-    expect(t).toContain('{circleLockUnavailable ? null : (');
+    expect(t).toContain('{!showLockEntry ? null : (');
+    // The gate is the shared predicate: the card shows unless the
+    // Circle path is unavailable — and, while the Circle wallet is
+    // active, only when the Circle path itself applies, so the
+    // custodial lock can never run for it.
+    expect(t).toMatch(/const showLockEntry = !circleLockUnavailable && \(!isCircleWallet \|\| useCircleLock\)/);
     expect(t).toContain('Create Discipline');
   });
 
   it('the floating Lock action hides with the card, but View Lock for an existing lock stays', () => {
     const t = read('app/token/[symbol].tsx');
-    expect(t).toMatch(/\{activeLock \|\| !circleLockUnavailable \? \(/);
+    expect(t).toMatch(/\{activeLock \|\| showLockEntry \? \(/);
     expect(t).toContain("label={activeLock ? 'View Lock' : 'Lock'}");
   });
 
