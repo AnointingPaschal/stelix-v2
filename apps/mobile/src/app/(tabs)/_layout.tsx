@@ -1,6 +1,6 @@
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowDownUp, Compass, History, Home, Settings as SettingsIcon } from 'lucide-react-native';
+import { ArrowLeftRight, Compass, History, Home, Settings as SettingsIcon } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { TabIcon } from '../../components/TabIcon';
 
@@ -21,7 +21,13 @@ import { TabIcon } from '../../components/TabIcon';
  *  (components/ui.tsx centeredContent) and centred — on a wide desktop
  *  viewport it used to stretch full-width with the tabs bunched on the
  *  left and a big empty gap on the right. marginHorizontal 'auto'
- *  centres it on web; on phones (< 720px) it is full-width, unchanged. */
+ *  centres it on web; on phones (< 720px) it is full-width, unchanged.
+ *
+ *  Spread (2026-11-30): the tab items are content-width by default on
+ *  web, so the five tabs bunched on the left of the bar and left an
+ *  empty stretch on the right — the gap the user kept pointing at.
+ *  tabBarItemStyle flex: 1 makes every tab take an equal fifth of the
+ *  bar, so the tabs spread edge to edge on web and on the phone. */
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   return (
@@ -35,6 +41,10 @@ export default function TabsLayout() {
         // icon, and at the 720px content width the long labels
         // ("Discover", "Settings") clip with an ellipsis.
         tabBarLabelPosition: 'below-icon',
+        // Every tab takes an equal fifth of the bar — without this the
+        // items stay content-width on web and bunch on the left,
+        // leaving an empty gap on the right of the menu.
+        tabBarItemStyle: { flex: 1 },
         tabBarStyle: {
           backgroundColor: '#fff',
           borderTopColor: COLORS.border,
@@ -63,7 +73,7 @@ export default function TabsLayout() {
         name="bridge"
         options={{
           title: 'Bridge',
-          tabBarIcon: ({ focused }) => <TabIcon icon={ArrowDownUp} active={focused} />,
+          tabBarIcon: ({ focused }) => <TabIcon icon={ArrowLeftRight} active={focused} />,
         }}
       />
       <Tabs.Screen

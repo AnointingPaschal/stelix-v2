@@ -11,7 +11,7 @@ import { COLORS } from '../theme';
 export function TabIcon({ icon: Icon, active }: { icon: LucideIcon; active: boolean }) {
   return (
     <View style={[styles.pill, active && styles.pillActive]}>
-      <Icon size={24} strokeWidth={active ? 2.4 : 2} color={active ? COLORS.navy : COLORS.textMuted} />
+      <Icon size={26} strokeWidth={active ? 2.6 : 2.2} color={active ? COLORS.navy : COLORS.textMuted} />
     </View>
   );
 }
@@ -21,8 +21,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 999,
     justifyContent: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
   },
   pillActive: { backgroundColor: COLORS.mintSoft },
 });

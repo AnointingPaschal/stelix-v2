@@ -13,7 +13,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, usePathname } from 'expo-router';
 import {
-  ArrowDownUp,
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -186,7 +186,7 @@ export function AppHeader({ showBack }: { showBack?: boolean }) {
 
 const TABS = [
   { label: 'Home', route: '/(tabs)', icon: Home },
-  { label: 'Bridge', route: '/(tabs)/bridge', icon: ArrowDownUp },
+  { label: 'Bridge', route: '/(tabs)/bridge', icon: ArrowLeftRight },
   { label: 'Discover', route: '/(tabs)/discover', icon: Compass },
   { label: 'History', route: '/(tabs)/history', icon: History },
   { label: 'Settings', route: '/(tabs)/settings', icon: SettingsIcon },

@@ -83,7 +83,7 @@ describe('AppShell exports', () => {
       expect(text).toContain(`label: '${label}'`);
     }
     expect(text).not.toContain("label: 'Swap'");
-    for (const icon of ['Home', 'ArrowDownUp', 'Compass', 'History', 'Settings as SettingsIcon']) {
+    for (const icon of ['Home', 'ArrowLeftRight', 'Compass', 'History', 'Settings as SettingsIcon']) {
       expect(text).toContain(icon);
     }
     expect(text).toMatch(/height:\s*60 \+ insets\.bottom/);
