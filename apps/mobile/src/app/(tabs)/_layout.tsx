@@ -30,6 +30,11 @@ export default function TabsLayout() {
         headerShown: false,
         tabBarActiveTintColor: COLORS.navy,
         tabBarInactiveTintColor: COLORS.textMuted,
+        // Labels UNDER the icons, exactly like the phone. On a wide
+        // desktop viewport the bar otherwise lays the label beside the
+        // icon, and at the 720px content width the long labels
+        // ("Discover", "Settings") clip with an ellipsis.
+        tabBarLabelPosition: 'below-icon',
         tabBarStyle: {
           backgroundColor: '#fff',
           borderTopColor: COLORS.border,
