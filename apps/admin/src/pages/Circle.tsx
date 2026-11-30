@@ -427,6 +427,7 @@ export default function Circle() {
           Remove the saved Client Token
         </label>
         <p className="field-hint">
+          {credentials?.present.facebookClientToken ? 'Saved. ' : 'Not saved yet. '}
           From Meta for Developers → your app → Settings → Basic → Client Token. Also needed as the
           FACEBOOK_CLIENT_TOKEN build env var — the phone still needs a fresh EAS build with it set.
         </p>
