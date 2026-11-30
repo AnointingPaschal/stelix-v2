@@ -6,7 +6,7 @@
  */
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Wrench } from './icons';
+import { Wrench } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn } from './ui';
 import { useApp } from '../store/AppContext';

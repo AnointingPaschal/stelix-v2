@@ -24,7 +24,7 @@ import {
   Settings as SettingsIcon,
   User,
   X,
-} from './icons';
+} from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';

@@ -23,7 +23,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { ChevronLeft, Droplets } from '../components/icons';
+import { ChevronLeft, Droplets } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import {

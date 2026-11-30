@@ -18,8 +18,8 @@ import {
   ShieldCheck,
   ShieldQuestion,
   Users,
-  type AppIcon,
-} from './icons';
+  type LucideIcon,
+} from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Chip } from './ui';
 import { fmtNum } from '../lib/format';
@@ -30,7 +30,7 @@ interface SafetyChip {
   label: string;
   value: string;
   sub?: string;
-  icon: AppIcon;
+  icon: LucideIcon;
   /** 'good' | 'bad' | 'unknown' — drives the icon tint only. */
   tone: 'good' | 'bad' | 'unknown';
 }

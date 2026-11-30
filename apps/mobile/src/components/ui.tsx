@@ -18,7 +18,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, ChevronLeft, X } from './icons';
+import { Check, ChevronLeft, X } from 'lucide-react-native';
 import { COLORS, FONT, RADIUS, SHADOW } from '../theme';
 import { buildNetworkOptions, selectableChain } from '../lib/networkPicker';
 import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';

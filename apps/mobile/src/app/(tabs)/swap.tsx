@@ -19,7 +19,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowDownUp, ChevronDown, Search, Settings } from '../../components/icons';
+import { ArrowDownUp, ChevronDown, Search, Settings } from 'lucide-react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';import { fmtNum, fmtPct, fmtPrice, fmtUsd } from '../../lib/format';

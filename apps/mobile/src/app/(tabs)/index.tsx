@@ -20,7 +20,7 @@ import {
   EyeOff,
   History,
   Lock,
-} from '../../components/icons';
+} from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
 import { promptForPushPermissionOnce } from '../../lib/pushNotifications';

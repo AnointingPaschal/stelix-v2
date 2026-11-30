@@ -13,7 +13,7 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimens
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import { ArrowDown, ArrowUp, Check, ChevronLeft, Copy, ExternalLink } from '../../components/icons';
+import { ArrowDown, ArrowUp, Check, ChevronLeft, Copy, ExternalLink } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { BottomNav } from '../../components/AppShell';
 import { TokenLogo } from '../../components/TokenLogo';

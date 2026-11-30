@@ -20,7 +20,7 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
-import { ZoomIn, ZoomOut } from './icons';
+import { ZoomIn, ZoomOut } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { bollingerSeries, macdSeries } from '../lib/chart';
 import { fmtPrice } from '../lib/format';

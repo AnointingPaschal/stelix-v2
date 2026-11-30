@@ -44,7 +44,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
-import { Flame, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TrendingUp, X } from '../../components/icons';
+import { Flame, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, TrendingUp, X } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { fmtPct, fmtPrice } from '../../lib/format';
 import {

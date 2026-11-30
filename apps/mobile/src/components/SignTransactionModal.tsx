@@ -41,7 +41,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink } from './icons';
+import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { BottomSheet, Btn } from './ui';
 import { AuthModal } from './AuthModal';

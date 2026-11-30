@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check } from '../components/icons';
+import { Check } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn, Card, RiskNote, centeredContent } from '../components/ui';
 import { useApp } from '../store/AppContext';
