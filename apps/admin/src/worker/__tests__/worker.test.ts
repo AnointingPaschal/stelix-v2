@@ -2124,3 +2124,53 @@ describe('Worker API (live endpoints, no sample data)', () => {
     })
   })
 })
+
+describe('CORS for the web wallet (2026-11-30)', () => {
+  const WEB_ORIGIN = 'https://stelix-v2-web.pages.dev'
+  const PREVIEW_ORIGIN = 'https://a6fa7d74.stelix-v2-web.pages.dev'
+  const OTHER_ORIGIN = 'https://evil.example'
+
+  async function raw(env: Env, path: string, opts: { method?: string; origin?: string } = {}): Promise<Response> {
+    return worker.fetch(
+      new Request(`https://admin.test${path}`, {
+        method: opts.method ?? 'GET',
+        headers: opts.origin ? { origin: opts.origin } : {},
+      }),
+      env,
+    )
+  }
+
+  it('preflight OPTIONS from the wallet origin is answered 204 with the CORS headers', async () => {
+    const env = makeEnv(new FakeD1())
+    const r = await raw(env, '/api/sync', { method: 'OPTIONS', origin: WEB_ORIGIN })
+    expect(r.status).toBe(204)
+    expect(r.headers.get('access-control-allow-origin')).toBe(WEB_ORIGIN)
+    expect(r.headers.get('access-control-allow-methods')).toContain('POST')
+    expect(r.headers.get('access-control-allow-headers')).toContain('content-type')
+  })
+
+  it('a preview-deploy origin is allowed too', async () => {
+    const env = makeEnv(new FakeD1())
+    const r = await raw(env, '/api/sync', { method: 'OPTIONS', origin: PREVIEW_ORIGIN })
+    expect(r.status).toBe(204)
+    expect(r.headers.get('access-control-allow-origin')).toBe(PREVIEW_ORIGIN)
+  })
+
+  it('a public API response carries the reflected origin for the wallet, and none for other origins', async () => {
+    const env = makeEnv(new FakeD1())
+    const ok = await raw(env, '/api/health', { origin: WEB_ORIGIN })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('access-control-allow-origin')).toBe(WEB_ORIGIN)
+    const no = await raw(env, '/api/health', { origin: OTHER_ORIGIN })
+    expect(no.status).toBe(200)
+    expect(no.headers.get('access-control-allow-origin')).toBeNull()
+    const none = await raw(env, '/api/health')
+    expect(none.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
+  it('admin routes are never CORS-enabled, even for the wallet origin', async () => {
+    const env = makeEnv(new FakeD1())
+    const r = await raw(env, '/api/admin/login', { method: 'OPTIONS', origin: WEB_ORIGIN })
+    expect(r.headers.get('access-control-allow-origin')).toBeNull()
+  })
+})

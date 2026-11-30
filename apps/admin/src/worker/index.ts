@@ -1191,8 +1191,66 @@ async function handleChangePassword(req: Request, env: Env, authed: string): Pro
   return json({ ok: true })
 }
 
+/**
+ * CORS for the web wallet (2026-11-30): the browser build at
+ * https://stelix-v2-web.pages.dev (and its preview deploys) calls the
+ * public API routes cross-origin — /api/sync, /api/circle/config,
+ * /api/circle/users, /api/circle/session, /api/circle/challenges,
+ * /api/circle/wallets. Without Access-Control-Allow-Origin the browser
+ * blocks every one of those fetches, so Circle can never start on web
+ * even with a working SDK. Only the wallet's own Pages origins are
+ * allowed (exact host + preview subdomains); anything else gets no
+ * CORS headers, exactly as before. The app sends no cookies on these
+ * calls, so no credentials mode is needed — the origin is reflected
+ * (never `*`), which keeps the admin's cookie session out of
+ * cross-origin reach. Preflight OPTIONS is answered 204 with the
+ * same headers. Admin routes (/api/admin/*) are never CORS-enabled.
+ */
+const WEB_WALLET_ORIGINS = [/^https:\/\/stelix-v2-web\.pages\.dev$/, /^https:\/\/[a-z0-9-]+\.stelix-v2-web\.pages\.dev$/]
+
+function isCorsApiPath(path: string): boolean {
+  return path.startsWith('/api/') && !path.startsWith('/api/admin/')
+}
+
+function corsOrigin(req: Request): string | null {
+  const origin = req.headers.get('origin')
+  if (!origin) return null
+  if (!isCorsApiPath(new URL(req.url).pathname)) return null
+  return WEB_WALLET_ORIGINS.some((re) => re.test(origin)) ? origin : null
+}
+
+function withCors(req: Request, res: Response): Response {
+  const origin = corsOrigin(req)
+  if (!origin) return res
+  const headers = new Headers(res.headers)
+  headers.set('access-control-allow-origin', origin)
+  headers.set('vary', 'Origin')
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+
+function corsPreflight(req: Request): Response {
+  const origin = corsOrigin(req)
+  if (!origin) return new Response(null, { status: 204 })
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'access-control-allow-origin': origin,
+      'access-control-allow-methods': 'GET, POST, OPTIONS',
+      'access-control-allow-headers': 'content-type',
+      'access-control-max-age': '86400',
+      vary: 'Origin',
+    },
+  })
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    if (req.method === 'OPTIONS') return corsPreflight(req)
+    return withCors(req, await handleFetch(req, env))
+  },
+}
+
+async function handleFetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
 
@@ -4212,5 +4270,4 @@ export default {
       return env.ASSETS.fetch(new Request(new URL('/index.html', req.url), req))
     }
     return asset
-  },
 }
