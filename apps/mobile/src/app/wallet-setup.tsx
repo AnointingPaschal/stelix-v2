@@ -10,26 +10,45 @@
  *  There is no separate Switch Wallet / Create New Wallet row in the
  *  sheet any more (removed 2026-11-27 at the user's instruction).
  *
+ *  The page is deliberately as rich as the first-run welcome screen:
+ *  the three discipline points (Lock it / Set your price / Sell
+ *  automatically) sit above the wallet cards. There is NO bottom
+ *  menu on this page (removed 2026-11-30 at the user's instruction)
+ *  — the back chevron is the way out.
+ *
  *  The warning is kept verbatim: new wallets are added alongside the
  *  existing ones — nothing is replaced. Removing a wallet later deletes
  *  it from this device, so back up its seed phrase first. */
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, Plus, ShieldCheck } from 'lucide-react-native';
+import { KeyRound, Lock, Plus, ShieldCheck, Target, TrendingUp } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
-import { BottomNav } from '../components/AppShell';
+
+const POINTS = [
+  { icon: <Lock size={18} color={COLORS.mintDark} />, title: 'Lock it', body: 'Move funds into the Vault so they cannot be spent on impulse.' },
+  { icon: <Target size={18} color={COLORS.mintDark} />, title: 'Set your price', body: 'Choose a date, a price target, or both. Unlock is whichever comes first.' },
+  { icon: <TrendingUp size={18} color={COLORS.mintDark} />, title: 'Sell automatically', body: 'When your target is confirmed, Stelix sells to stablecoin for you.' },
+];
 
 export default function WalletSetup() {
   const insets = useSafeAreaInsets();
   return (
-    <View style={styles.shell}>
-      <View style={[styles.root, centeredContent, { paddingTop: 12 + insets.top, paddingBottom: 24 + insets.bottom }]}>
+    <View style={[styles.root, centeredContent, { paddingTop: 12 + insets.top, paddingBottom: 24 + insets.bottom }]}>
       <ScreenHeader title="Import / Create wallet" onBack={() => router.back()} />
       <Text style={styles.body}>
         Choose how to set up a wallet on this device.
       </Text>
+      {POINTS.map((p) => (
+        <View key={p.title} style={styles.point}>
+          <View style={styles.pointIcon}>{p.icon}</View>
+          <View style={styles.pointMid}>
+            <Text style={styles.pointTitle}>{p.title}</Text>
+            <Text style={styles.pointBody}>{p.body}</Text>
+          </View>
+        </View>
+      ))}
       <Card style={styles.choice}>
         <View style={styles.choiceRow}>
           <View style={styles.icon}>
@@ -72,8 +91,6 @@ export default function WalletSetup() {
       <Text style={styles.warn}>
         New wallets are added alongside your existing ones — nothing is replaced. Removing a wallet later deletes it from this device, so back up its seed phrase first.
       </Text>
-      </View>
-      <BottomNav />
     </View>
   );
 }
@@ -94,7 +111,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 32,
   },
+  point: { alignItems: 'flex-start', flexDirection: 'row', gap: 10, marginTop: 14 },
+  pointBody: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 2 },
+  pointIcon: {
+    alignItems: 'center',
+    backgroundColor: COLORS.mintSoft,
+    borderRadius: 999,
+    height: 32,
+    justifyContent: 'center',
+    width: 32,
+  },
+  pointMid: { flex: 1 },
+  pointTitle: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
   root: { backgroundColor: COLORS.bg, flex: 1, padding: 12 },
-  shell: { backgroundColor: COLORS.bg, flex: 1 },
   warn: { color: COLORS.textMuted, fontSize: 12, lineHeight: 17, marginTop: 12 },
 });

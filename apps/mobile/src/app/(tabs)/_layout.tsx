@@ -15,7 +15,13 @@ import { TabIcon } from '../../components/TabIcon';
  *  TabIcon — the active tab's glyph sits in a soft mint pill, inactive
  *  tabs are plain muted glyphs. The same component drives
  *  components/AppShell.tsx BottomNav (stack screens), so the nav never
- *  changes its look between tab and stack screens. */
+ *  changes its look between tab and stack screens.
+ *
+ *  The bar is capped at the same 720px as the screen content column
+ *  (components/ui.tsx centeredContent) and centred — on a wide desktop
+ *  viewport it used to stretch full-width with the tabs bunched on the
+ *  left and a big empty gap on the right. marginHorizontal 'auto'
+ *  centres it on web; on phones (< 720px) it is full-width, unchanged. */
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   return (
@@ -29,11 +35,14 @@ export default function TabsLayout() {
           borderTopColor: COLORS.border,
           elevation: 10,
           height: 60 + insets.bottom,
+          marginHorizontal: 'auto',
+          maxWidth: 720,
           paddingBottom: 6 + insets.bottom,
           shadowColor: '#0B1220',
           shadowOffset: { height: -6, width: 0 },
           shadowOpacity: 0.08,
           shadowRadius: 16,
+          width: '100%',
         },
         tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
       }}

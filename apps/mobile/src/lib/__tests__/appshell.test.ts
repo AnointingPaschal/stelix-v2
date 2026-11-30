@@ -31,13 +31,15 @@ const TAB_SCREENS = ['src/app/(tabs)/swap.tsx', 'src/app/(tabs)/bridge.tsx', 'sr
  *  rule for every stack screen since 2026-11-28 (the user asked the
  *  wallet/chain header off the stack screens); the token detail
  *  screen follows the same rule, plus the floating BUY/SELL bar — see
- *  the 'token detail header' tests below. */
+ *  the 'token detail header' tests below.
+ *  EXCEPTION: wallet-setup (the Import / Create wallet page) has NO
+ *  BottomNav since 2026-11-30 — the user asked the menu off that page;
+ *  it is pinned by the 'wallet-setup has no bottom menu' test below. */
 const STACK_SCREENS = [
   'src/app/send.tsx',
   'src/app/receive.tsx',
   'src/app/tx/[hash].tsx',
   'src/app/notifications.tsx',
-  'src/app/wallet-setup.tsx',
   'src/app/vault/[id].tsx',
   'src/app/discipline.tsx',
   'src/app/import-token.tsx',
@@ -115,6 +117,12 @@ describe('AppShell wrapping', () => {
     expect(text).toContain('<BottomNav />');
     // The back action exists on every stack screen (own ChevronLeft,
     // or ScreenHeader with onBack which renders the chevron).
+    expect(text).toContain('router.back()');
+  });
+
+  it('wallet-setup has no bottom menu (removed 2026-11-30) — back chevron only', () => {
+    const text = src('src/app/wallet-setup.tsx');
+    expect(text).not.toContain('BottomNav');
     expect(text).toContain('router.back()');
   });
 
