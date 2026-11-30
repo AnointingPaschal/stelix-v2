@@ -52,7 +52,7 @@ export default function TabsLayout() {
           backgroundColor: '#fff',
           borderTopColor: COLORS.border,
           elevation: 10,
-          height: 60 + insets.bottom,
+          height: 64 + insets.bottom,
           marginHorizontal: 'auto',
           maxWidth: 720,
           paddingBottom: 6 + insets.bottom,

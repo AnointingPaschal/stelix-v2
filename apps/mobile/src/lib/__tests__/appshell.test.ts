@@ -86,7 +86,7 @@ describe('AppShell exports', () => {
     for (const icon of ['Home', 'ArrowLeftRight', 'Compass', 'History', 'Settings as SettingsIcon']) {
       expect(text).toContain(icon);
     }
-    expect(text).toMatch(/height:\s*60 \+ insets\.bottom/);
+    expect(text).toMatch(/height:\s*64 \+ insets\.bottom/);
     expect(text).toMatch(/paddingBottom:\s*6 \+ insets\.bottom/);
     expect(text).toContain('COLORS.navy');
     expect(text).toContain('COLORS.textMuted');

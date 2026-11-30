@@ -193,7 +193,7 @@ const TABS = [
 ] as const;
 
 /** Bottom nav for stack screens — the same 5 tabs, icons, labels,
- *  colours and height (60 + safe-area insets) as the native tab bar
+ *  colours and height (64 + safe-area insets) as the native tab bar
  *  in (tabs)/_layout.tsx. Icons go through the shared TabIcon (solid
  *  navy pill on the active tab), so the nav never changes its look
  *  between tab and stack screens. Highlights the current route. */
@@ -205,7 +205,7 @@ export function BottomNav() {
   const norm = pathname.replace(/\/\([^)]+\)/g, '') || '/';
 
   return (
-    <View style={[styles.nav, { height: 60 + insets.bottom, paddingBottom: 6 + insets.bottom }]}>
+    <View style={[styles.nav, { height: 64 + insets.bottom, paddingBottom: 6 + insets.bottom }]}>
       {TABS.map(({ label, route, icon: Icon }) => {
         const active = norm === route.replace('/(tabs)', '') || (label === 'Home' && norm === '/');
         const color = active ? COLORS.navy : COLORS.textMuted;

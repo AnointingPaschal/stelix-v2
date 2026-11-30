@@ -106,7 +106,7 @@ describe('safe-area: every screen clears the status bar / notch and the gesture 
   it('the bottom tab bar grows with the gesture-bar inset instead of a fixed 60px', () => {
     const tabs = read('app/(tabs)/_layout.tsx');
     expect(tabs).toContain('useSafeAreaInsets');
-    expect(tabs).toContain('60 + insets.bottom');
+    expect(tabs).toContain('64 + insets.bottom');
   });
 });
 

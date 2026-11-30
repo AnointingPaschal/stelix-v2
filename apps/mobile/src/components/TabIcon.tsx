@@ -5,7 +5,9 @@
  *  as the portfolio card — with a white glyph; inactive tabs are
  *  plain muted glyphs. No green anywhere in the menu. Icons are
  *  Bootstrap Icons (components/icons), fill-based, so there is no
- *  stroke width to tune. */
+ *  stroke width to tune. The pill is deliberately compact (24px
+ *  glyph, 4px vertical padding = 32px tall) so it fits the icon slot
+ *  with clearance and never touches the label below it. */
 import { StyleSheet, View } from 'react-native';
 import type { AppIcon } from './icons';
 import { COLORS } from '../theme';
@@ -13,7 +15,7 @@ import { COLORS } from '../theme';
 export function TabIcon({ icon: Icon, active }: { icon: AppIcon; active: boolean }) {
   return (
     <View style={[styles.pill, active && styles.pillActive]}>
-      <Icon size={26} color={active ? COLORS.textOnNavy : COLORS.textMuted} />
+      <Icon size={24} color={active ? COLORS.textOnNavy : COLORS.textMuted} />
     </View>
   );
 }
@@ -23,8 +25,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 999,
     justifyContent: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 4,
   },
   pillActive: { backgroundColor: COLORS.navy },
 });
