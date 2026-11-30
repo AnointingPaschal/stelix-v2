@@ -10,9 +10,14 @@ import {
   assertCanSignGatewayBurnIntent,
   buildBurnIntentTypedData,
   buildGatewayDepositSteps,
+  buildGatewayMintCallData,
+  buildGatewayWithdrawalCompleteStep,
+  buildGatewayWithdrawalInitiateStep,
+  deriveGatewayWithdrawalStatus,
   estimateGatewayTransfer,
   fetchGatewayBalances,
   fetchGatewayTransferStatus,
+  fetchGatewayWithdrawalState,
   formatUsdcAmount,
   GATEWAY_CHAINS,
   GATEWAY_EIP712_DOMAIN,
@@ -23,12 +28,14 @@ import {
   GATEWAY_USDC_ETHEREUM,
   GATEWAY_WALLET_MAINNET,
   GATEWAY_WALLET_TESTNET,
+  GATEWAY_WITHDRAWAL_DELAY_MS,
   GatewayApiError,
   getGatewayChain,
   parseGatewayBalances,
   parseGatewayEstimate,
   parseGatewayTransferResult,
   parseGatewayTransferStatus,
+  parseGatewayWithdrawalRecord,
   parseUsdcAmount,
   pollGatewayTransferStatus,
   randomSalt32,
@@ -36,6 +43,7 @@ import {
   sumAvailableBalance,
   sumTotalBalance,
   type BurnIntentMessage,
+  type GatewayWithdrawalState,
 } from '../gateway';
 
 const WALLET = '0xCca907AE079DB7638A4d2D3e82defaea5FBDF383';
@@ -424,5 +432,131 @@ describe('Gateway API client (mocked fetch)', () => {
     });
     expect(res.status).toBe('finalized');
     expect(calls.length).toBe(3);
+  });
+});
+
+
+describe('Gateway withdrawal — 7-day on-chain flow (Task 2a)', () => {
+  const depositor = '0xCca907AE079DB7638A4d2D3e82defaea5FBDF383';
+
+  it('initiate step calls initiateWithdrawal(USDC, amount) on the GatewayWallet — never a plain transfer', () => {
+    const step = buildGatewayWithdrawalInitiateStep({ network: 'mainnet', amountBaseUnits: '5000000' });
+    expect(step.contractAddress).toBe(GATEWAY_WALLET_MAINNET);
+    expect(step.abiFunctionSignature).toBe('initiateWithdrawal(address,uint256)');
+    expect(step.abiParameters).toEqual([GATEWAY_USDC_ARC, '5000000']);
+    const iface = new ethers.Interface(['function initiateWithdrawal(address token, uint256 value)']);
+    const decoded = iface.decodeFunctionData('initiateWithdrawal', step.callData);
+    expect(decoded[0].toLowerCase()).toBe(GATEWAY_USDC_ARC.toLowerCase());
+    expect(decoded[1].toString()).toBe('5000000');
+    expect(step.callData.startsWith('0xa9059cbb')).toBe(false); // not ERC-20 transfer
+  });
+
+  it('complete step calls withdraw(USDC) on the GatewayWallet', () => {
+    const step = buildGatewayWithdrawalCompleteStep({ network: 'mainnet' });
+    expect(step.contractAddress).toBe(GATEWAY_WALLET_MAINNET);
+    expect(step.abiFunctionSignature).toBe('withdraw(address)');
+    expect(step.abiParameters).toEqual([GATEWAY_USDC_ARC]);
+    const iface = new ethers.Interface(['function withdraw(address token)']);
+    const decoded = iface.decodeFunctionData('withdraw', step.callData);
+    expect(decoded[0].toLowerCase()).toBe(GATEWAY_USDC_ARC.toLowerCase());
+  });
+
+  it('rejects a non-positive withdrawal amount', () => {
+    expect(() => buildGatewayWithdrawalInitiateStep({ network: 'mainnet', amountBaseUnits: '0' })).toThrow(/greater than 0/i);
+  });
+
+  it('the withdrawal delay is 7 days', () => {
+    expect(GATEWAY_WITHDRAWAL_DELAY_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
+  it('deriveGatewayWithdrawalStatus: none / waiting / ready', () => {
+    const base: GatewayWithdrawalState = {
+      withdrawalDelayBlocks: '50400',
+      withdrawalBlock: '0',
+      availableBalance: '0',
+      withdrawingBalance: '0',
+      withdrawableBalance: '0',
+      totalBalance: '0',
+      currentBlock: '100',
+    };
+    expect(deriveGatewayWithdrawalStatus(base)).toBe('none');
+    // In progress, nothing collectable yet.
+    expect(deriveGatewayWithdrawalStatus({ ...base, withdrawingBalance: '5000000', withdrawalBlock: '200' })).toBe('waiting');
+    expect(deriveGatewayWithdrawalStatus({ ...base, withdrawingBalance: '5000000' })).toBe('waiting');
+    expect(deriveGatewayWithdrawalStatus({ ...base, withdrawalBlock: '200' })).toBe('waiting');
+    // Collectable — the on-chain withdrawable balance is the truth.
+    expect(deriveGatewayWithdrawalStatus({ ...base, withdrawableBalance: '5000000', withdrawalBlock: '200' })).toBe('ready');
+    expect(deriveGatewayWithdrawalStatus({ ...base, withdrawableBalance: '1' })).toBe('ready');
+  });
+
+  it('fetchGatewayWithdrawalState reads the six GatewayWallet views with an injected caller', async () => {
+    const iface = new ethers.Interface([
+      'function withdrawalDelay() view returns (uint256)',
+      'function withdrawalBlock(address token, address depositor) view returns (uint256)',
+      'function availableBalance(address token, address depositor) view returns (uint256)',
+      'function withdrawingBalance(address token, address depositor) view returns (uint256)',
+      'function withdrawableBalance(address token, address depositor) view returns (uint256)',
+      'function totalBalance(address token, address depositor) view returns (uint256)',
+    ]);
+    const coder = new ethers.AbiCoder();
+    const values: Record<string, bigint> = {
+      withdrawalDelay: 50400n,
+      withdrawalBlock: 123456n,
+      availableBalance: 1000000n,
+      withdrawingBalance: 5000000n,
+      withdrawableBalance: 0n,
+      totalBalance: 6000000n,
+    };
+    const call = async ({ data }: { to: string; data: string }): Promise<string> => {
+      const fn = iface.getFunction(data.slice(0, 10));
+      if (!fn) throw new Error(`unexpected selector ${data.slice(0, 10)}`);
+      return coder.encode(['uint256'], [values[fn.name] ?? 0n]);
+    };
+    const state = await fetchGatewayWithdrawalState('mainnet', depositor, {
+      call,
+      getBlockNumber: async () => 123000,
+    });
+    expect(state.withdrawalDelayBlocks).toBe('50400');
+    expect(state.availableBalance).toBe('1000000');
+    expect(state.withdrawingBalance).toBe('5000000');
+    expect(state.withdrawalBlock).toBe('123456');
+    expect(state.totalBalance).toBe('6000000');
+    expect(state.currentBlock).toBe('123000');
+    expect(deriveGatewayWithdrawalStatus(state)).toBe('waiting');
+  });
+
+  it('parseGatewayWithdrawalRecord round-trips and rejects garbage', () => {
+    const record = {
+      status: 'initiated' as const,
+      amountUsdc: '5.00',
+      initiatedAt: 1700000000000,
+      withdrawalBlock: '123456',
+      txHash: '0xabc',
+    };
+    expect(parseGatewayWithdrawalRecord(record)).toEqual(record);
+    expect(parseGatewayWithdrawalRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
+    expect(parseGatewayWithdrawalRecord(null)).toBeNull();
+    expect(parseGatewayWithdrawalRecord('not json')).toBeNull();
+    expect(parseGatewayWithdrawalRecord({ ...record, status: 'bogus' })).toBeNull();
+    expect(parseGatewayWithdrawalRecord({ ...record, amountUsdc: 'five' })).toBeNull();
+    expect(parseGatewayWithdrawalRecord({ ...record, initiatedAt: 'soon' })).toBeNull();
+    expect(parseGatewayWithdrawalRecord({ ...record, withdrawalBlock: '12x' })).toBeNull();
+  });
+});
+
+describe('Gateway self-custody mint calldata (Task 2b, lib-only)', () => {
+  it('builds a gatewayMint(attestation, signature) call on the GatewayMinter', () => {
+    const attestation = '0x111122223333';
+    const signature = '0xaaaaaaaabbbb';
+    const step = buildGatewayMintCallData({ network: 'mainnet', attestation, signature });
+    expect(step.contractAddress).toBe(GATEWAY_MINTER_MAINNET);
+    const iface = new ethers.Interface(['function gatewayMint(bytes attestationPayload, bytes signature)']);
+    const decoded = iface.decodeFunctionData('gatewayMint', step.callData);
+    expect(decoded[0]).toBe(attestation);
+    expect(decoded[1]).toBe(signature);
+  });
+
+  it('rejects an empty attestation', () => {
+    expect(() => buildGatewayMintCallData({ network: 'mainnet', attestation: '0x', signature: '0xaa' })).toThrow(/attestation/i);
   });
 });

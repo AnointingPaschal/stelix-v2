@@ -106,4 +106,13 @@ export type { CircleArcSettings } from './circleTokens'
  *  See src/lib/circleTokens.ts. */
 export type { CircleUsycYieldSettings } from './circleTokens'
 export type { CircleAuthMethods } from './circle'
+/** Circle product switches (Circle Products page). The field names are
+ *  contractual — the wallet reads them by name from GET /api/sync
+ *  (`circleProducts`), so never rename them.
+ *  See src/lib/circleProducts.ts. */
+export type { CircleProducts } from './circleProducts'
+/** Circle sign-in credentials (Circle page). Public identifiers +
+ *  a presence map for the secrets — never a secret value.
+ *  See src/lib/circleCredentials.ts. */
+export type { CircleSignInCredentialsAdmin, CircleCredentialsUpdate } from './circleCredentials'
 export const SOLC_PINNED = '0.8.24'

@@ -108,7 +108,7 @@ function BridgeChainLogos({ chain, size = 44 }: { chain: CctpChain; size?: numbe
 }
 
 export default function Bridge() {
-  const { availableChains, chain, address, settings, adminFees, addTx, refreshBalances } = useApp();
+  const { availableChains, chain, address, settings, adminFees, addTx, refreshBalances, circleProducts } = useApp();
   const insets = useSafeAreaInsets();
 
   const chains = useMemo(() => supportedBridgeChains(availableChains), [availableChains]);
@@ -125,6 +125,13 @@ export default function Bridge() {
   const [mode, setMode] = useState<'usdc' | 'any'>(() =>
     isCctpSupported(chain.id) ? 'usdc' : 'any',
   );
+  // Circle Products switch (Admin → Circle Products): when the
+  // CCTP / Bridge product is off, the USDC (Circle burn-and-mint)
+  // mode goes away and the tab stays on the normal bridge — the
+  // LI.FI bridge is not a Circle product, so it is untouched.
+  useEffect(() => {
+    if (!circleProducts.bridge && mode === 'usdc') setMode('any');
+  }, [circleProducts.bridge, mode]);
 
   // undefined = still checking, null = unavailable.
   const [balance, setBalance] = useState<bigint | null | undefined>(undefined);
@@ -562,6 +569,7 @@ export default function Bridge() {
           <Text style={styles.title}>Bridge</Text>
           <Text style={styles.sub}>Move tokens between chains</Text>
         </View>
+        {circleProducts.bridge ? (
         <View style={styles.modeRow}>
           <Btn
             label="USDC"
@@ -576,6 +584,7 @@ export default function Bridge() {
             style={styles.modeBtn}
           />
         </View>
+        ) : null}
 
         {mode === 'usdc' && chains.length >= 2 ? (
           <>

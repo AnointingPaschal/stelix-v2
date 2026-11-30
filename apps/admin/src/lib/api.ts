@@ -3,8 +3,12 @@
 // message, and pages render a real empty state or an honest error instead of
 // invented figures.
 import type {
-  AuditEntry, AuditRun, Chain, CircleArcSettings, CircleAuthMethods, CircleUsycYieldSettings, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow, RpcNode,
+  AuditEntry, AuditRun, Chain, CircleArcSettings, CircleAuthMethods, CircleCredentialsUpdate, CircleProducts, CircleSignInCredentialsAdmin, CircleUsycYieldSettings, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow, RpcNode,
 } from './types'
+
+/** Re-exported so pages import their types from the API client (the
+ *  established pattern — e.g. `import { api, type CircleConfigStatus }`). */
+export type { CircleProducts, CircleSignInCredentialsAdmin, CircleCredentialsUpdate } from './types'
 
 async function live<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { credentials: 'same-origin', ...init })
@@ -184,6 +188,10 @@ export interface CircleConfigStatus {
   /** Sign-in methods switched on to mirror Circle Console (PIN only
    *  until the admin enables more). The wallet renders only these. */
   authMethods: CircleAuthMethods
+  /** Sign-in credentials the admin saved (Circle page → Sign-in
+   *  credentials). Public identifiers + a presence map for the
+   *  secrets — never a secret value. */
+  credentials?: CircleSignInCredentialsAdmin
   note: string
 }
 
@@ -797,6 +805,28 @@ export const api = {
   },
   async saveCircleAuthMethods(data: Partial<CircleAuthMethods>): Promise<CircleAuthMethods> {
     return post('/api/admin/circle-auth', data)
+  },
+  /** Circle product switches (Circle Products page): Gateway,
+   *  CCTP/Bridge, EURC, cirBTC, USYC yield, ARC token, social login.
+   *  USYC yield / ARC / social login reuse their existing flags —
+   *  this endpoint writes through to those same keys, never a second
+   *  copy. The wallet hides / disables a switched-off product within
+   *  ~45s. */
+  async getCircleProducts(): Promise<CircleProducts> {
+    return live('/api/admin/circle-products')
+  },
+  async saveCircleProducts(data: Partial<CircleProducts>): Promise<CircleProducts> {
+    return post('/api/admin/circle-products', data)
+  },
+  /** Circle sign-in credentials (Circle Wallets page): public
+   *  identifiers + a presence map for the secrets — secret values are
+   *  never returned. Saving a secret encrypts it server-side (the
+   *  api_keys store); sending a public field as null clears it. */
+  async getCircleCredentials(): Promise<CircleSignInCredentialsAdmin> {
+    return live('/api/admin/circle-credentials')
+  },
+  async saveCircleCredentials(data: CircleCredentialsUpdate): Promise<CircleSignInCredentialsAdmin> {
+    return post('/api/admin/circle-credentials', data)
   },
   async getMultisigs(): Promise<MultisigRow[]> {
     const d = await live<{ multisigs: MultisigDbRow[] }>('/api/admin/multisigs')

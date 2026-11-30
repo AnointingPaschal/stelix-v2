@@ -35,6 +35,7 @@ import {
   type CircleArcGate,
   type CircleUsycYieldGate,
 } from '../circleTokens';
+import { CIRCLE_PRODUCTS_ALL_ON } from '../circleProducts';
 
 const ARC = getChain('arc-mainnet');
 const BNB = getChain('bnb');
@@ -240,6 +241,27 @@ describe('resolveCircleDefaultTokens (shared list for both views)', () => {
     const rows = await resolveCircleDefaultTokens(ARC, imported, unverified);
     expect(rows.find((r) => r.symbol === 'EURC')?.verified).toBe(false);
     expect(rows.find((r) => r.symbol === 'cirBTC')?.verified).toBe(true);
+  });
+
+  it('the Circle Products switches filter EURC / cirBTC out of the default list', async () => {
+    const eurcOff = await resolveCircleDefaultTokens(ARC, imported, registry, undefined, undefined, {
+      ...CIRCLE_PRODUCTS_ALL_ON,
+      eurc: false,
+    });
+    expect(eurcOff.map((r) => r.symbol)).toEqual(['cirBTC']);
+    const cirbtcOff = await resolveCircleDefaultTokens(ARC, imported, registry, undefined, undefined, {
+      ...CIRCLE_PRODUCTS_ALL_ON,
+      cirbtc: false,
+    });
+    expect(cirbtcOff.map((r) => r.symbol)).toEqual(['EURC']);
+    const bothOff = await resolveCircleDefaultTokens(ARC, imported, registry, undefined, undefined, {
+      ...CIRCLE_PRODUCTS_ALL_ON,
+      eurc: false,
+      cirbtc: false,
+    });
+    expect(bothOff).toEqual([]);
+    const bothOn = await resolveCircleDefaultTokens(ARC, imported, registry, undefined, undefined, CIRCLE_PRODUCTS_ALL_ON);
+    expect(bothOn.map((r) => r.symbol)).toEqual(['EURC', 'cirBTC']);
   });
 
   it('ARC: off by default, on only with a valid address, metadata read on-chain', async () => {

@@ -710,7 +710,11 @@ export function buildCircleChallengeRequest(
  *   both start with an approve — the token contract itself is never
  *   a vault, so the old vault-only check refused every approve), or
  * - a deposit / depositFor call ON a GatewayWallet (the Gateway
- *   deposit path; Arc only).
+ *   deposit path; Arc only), or
+ * - an initiateWithdrawal / withdraw call ON a GatewayWallet for Arc
+ *   USDC (the Gateway withdrawal path — Task 2a, 2026-11-30; the
+ *   token parameter MUST be Arc USDC, so a withdrawal can never be
+ *   aimed at another token through this allowlist).
  * Everything else is refused: the guard never allows an arbitrary
  * contract call, an approve to an arbitrary spender, or a deposit on
  * any other contract. `vaultAddresses` are the registered vault
@@ -728,6 +732,12 @@ export function isAllowedCircleExecuteContract(
   const gateways = new Set(CIRCLE_GATEWAY_WALLETS.map((a) => a.toLowerCase()))
   if (gateways.has(contract) && (fn === 'deposit(address,uint256)' || fn === 'depositFor(address,address,uint256)')) {
     return true
+  }
+  if (gateways.has(contract) && (fn === 'initiateWithdrawal(address,uint256)' || fn === 'withdraw(address)')) {
+    const token = Array.isArray(value.abiParameters) && typeof value.abiParameters[0] === 'string'
+      ? (value.abiParameters[0] as string).toLowerCase()
+      : ''
+    if (token === ARC_USDC.toLowerCase()) return true
   }
   if (contract === ARC_USDC.toLowerCase() && fn === 'approve(address,uint256)') {
     const spender = Array.isArray(value.abiParameters) && typeof value.abiParameters[0] === 'string'

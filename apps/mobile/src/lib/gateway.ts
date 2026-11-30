@@ -67,9 +67,25 @@
  *
  * Withdrawal reality (do not hide it): taking unified-balance USDC
  * back out to a wallet on-chain takes 7 days
- * (initiateWithdrawal -> withdraw after the delay). v1 does NOT
- * build the withdrawal flow, and UI copy must never imply instant
- * withdrawal.
+ * (initiateWithdrawal -> withdraw after the delay). The withdrawal
+ * flow IS built (see the "Withdrawal" section at the end of this
+ * file): the app starts it, tracks the withdrawal block on-chain,
+ * and only offers the collect step once the delay has passed — UI
+ * copy must never imply instant withdrawal. The same-chain send
+ * (Gateway "Use your dollars anywhere" with Arc as the destination)
+ * is the fast path when it applies; it is NOT a withdrawal — it
+ * spends the unified balance through the Forwarding Service.
+ *
+ * Self-custody mint: POST /v1/transfer WITHOUT enableForwarder
+ * returns an attestation + signature that ANYONE can submit to the
+ * destination chain's GatewayMinter (gatewayMint, see
+ * buildGatewayMintCallData). The Circle wallet is Arc-only, so it
+ * cannot submit a mint on another chain itself — the mint must be
+ * submitted by a wallet on the destination chain with gas there.
+ * The normal path (enableForwarder=true) has the Forwarding Service
+ * submit the mint, so self-custody mint is a fallback for when the
+ * Forwarder is unavailable, not a second send flow — there is no
+ * custodial submit UI for it yet.
  *
  * SCA note: Circle smart-contract (SCA) wallets cannot sign typed
  * data before their first on-chain transaction — the deposit itself
@@ -811,4 +827,286 @@ export function buildGatewayDepositSteps(args: {
       label: 'Add to your balance',
     },
   ];
+}
+
+// ---------------------------------------------------------------------------
+// Withdrawal — the 7-day trustless path out of the unified balance.
+// (Task 2a, 2026-11-30.)
+//
+// Mechanics (Circle Gateway docs, contract interfaces): the deposit
+// lives in the GatewayWallet on Arc. initiateWithdrawal(token, value)
+// starts the clock: the amount moves from availableBalance to
+// withdrawingBalance and withdrawalBlock(token, depositor) is set to
+// the current block + withdrawalDelay blocks (~7 days: 50,400 blocks
+// on Ethereum, 302,400 on Base/OP, 403,200 on Polygon — the delay is
+// read on-chain, never assumed). After that block, withdrawableBalance
+// is the withdrawing amount and withdraw(token) sends it to the
+// depositor (the caller must be the depositor). A second
+// initiateWithdrawal adds to the amount AND RESETS the timer — the
+// UI starts a withdrawal only for the full amount the user asked for,
+// and never offers a second one while one is in progress.
+// Both calls go through the normal Circle executeContract challenge
+// flow (user approves in the PIN UI); the Worker allowlist must allow
+// initiateWithdrawal / withdraw on a GatewayWallet (see
+// apps/admin/src/lib/circle.ts isAllowedCircleExecuteContract).
+// ---------------------------------------------------------------------------
+
+const GATEWAY_WALLET_WITHDRAWAL_ABI = [
+  'function initiateWithdrawal(address token, uint256 value)',
+  'function withdraw(address token)',
+  'function withdrawalDelay() view returns (uint256)',
+  'function withdrawalBlock(address token, address depositor) view returns (uint256)',
+  'function availableBalance(address token, address depositor) view returns (uint256)',
+  'function withdrawingBalance(address token, address depositor) view returns (uint256)',
+  'function withdrawableBalance(address token, address depositor) view returns (uint256)',
+  'function totalBalance(address token, address depositor) view returns (uint256)',
+] as const;
+
+const GATEWAY_MINTER_ABI = [
+  'function gatewayMint(bytes attestationPayload, bytes signature)',
+] as const;
+
+/** The documented withdrawal delay, in wall-clock time. The chain
+ *  enforces it in blocks (withdrawalDelay, read on-chain); ~7 days
+ *  is what Circle documents for the supported chains, so the UI
+ *  shows "about 7 days after you started" and the exact block. */
+export const GATEWAY_WITHDRAWAL_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Default Arc Mainnet RPC for the withdrawal view reads (the same
+ *  default as the chain registry in lib/chains.ts). The provider
+ *  passes the chain's own rpcUrl when it has one. */
+export const GATEWAY_ARC_MAINNET_RPC_URL = 'https://rpc.mainnet.arc.io';
+
+/**
+ * One user-approved Circle contract-execution step for a withdrawal.
+ * Same shape as GatewayDepositStep, so the provider runs it through
+ * the same challenge loop (see store/CircleWalletContext.tsx).
+ */
+export interface GatewayWithdrawalStep {
+  kind: 'initiateWithdrawal' | 'withdraw';
+  contractAddress: string;
+  abiFunctionSignature: string;
+  abiParameters: unknown[];
+  callData: string;
+  label: string;
+}
+
+/** Build the initiateWithdrawal step: move `amount` of Arc USDC out
+ *  of the available balance and start the ~7-day clock. */
+export function buildGatewayWithdrawalInitiateStep(args: {
+  network: GatewayNetwork;
+  amountBaseUnits: string;
+}): GatewayWithdrawalStep {
+  const amount = BigInt(args.amountBaseUnits);
+  if (amount <= 0n) throw new Error('Enter an amount greater than 0.');
+  const wallet = gatewayWalletAddress(args.network);
+  const usdc = GATEWAY_USDC_ARC;
+  const iface = new ethers.Interface(GATEWAY_WALLET_WITHDRAWAL_ABI);
+  return {
+    kind: 'initiateWithdrawal',
+    contractAddress: wallet,
+    abiFunctionSignature: 'initiateWithdrawal(address,uint256)',
+    abiParameters: [usdc, amount.toString()],
+    callData: iface.encodeFunctionData('initiateWithdrawal', [usdc, amount]),
+    label: 'Start withdrawal',
+  };
+}
+
+/** Build the withdraw step: collect a withdrawal whose delay has
+ *  passed. The funds go to the depositor (this wallet). */
+export function buildGatewayWithdrawalCompleteStep(args: {
+  network: GatewayNetwork;
+}): GatewayWithdrawalStep {
+  const wallet = gatewayWalletAddress(args.network);
+  const usdc = GATEWAY_USDC_ARC;
+  const iface = new ethers.Interface(GATEWAY_WALLET_WITHDRAWAL_ABI);
+  return {
+    kind: 'withdraw',
+    contractAddress: wallet,
+    abiFunctionSignature: 'withdraw(address)',
+    abiParameters: [usdc],
+    callData: iface.encodeFunctionData('withdraw', [usdc]),
+    label: 'Collect withdrawal',
+  };
+}
+
+/** On-chain withdrawal state for one depositor (all base units,
+ *  6 decimals, except the block numbers). */
+export interface GatewayWithdrawalState {
+  /** The delay in blocks, as read from the contract. */
+  withdrawalDelayBlocks: string;
+  /** The block the withdrawal becomes collectable (0 = none). */
+  withdrawalBlock: string;
+  availableBalance: string;
+  withdrawingBalance: string;
+  withdrawableBalance: string;
+  totalBalance: string;
+  currentBlock: string;
+}
+
+/** Minimal eth_call surface (a real ethers provider, or a fake
+ *  `{ call }` in tests — same pattern as lib/pool.ts). */
+export interface GatewayCallProvider {
+  call: (tx: { to: string; data: string }) => Promise<string>;
+}
+
+/**
+ * Read the withdrawal views for one depositor from the Arc
+ * GatewayWallet. Throws GatewayApiError on a bad address or an
+ * unreadable contract — the caller shows the last-known state, never
+ * a guessed one.
+ */
+export async function fetchGatewayWithdrawalState(
+  network: GatewayNetwork,
+  depositor: string,
+  opts?: { rpcUrl?: string; call?: GatewayCallProvider['call']; getBlockNumber?: () => Promise<number> },
+): Promise<GatewayWithdrawalState> {
+  const who = depositor.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(who)) {
+    throw new GatewayApiError('That does not look like a valid wallet address.');
+  }
+  const wallet = gatewayWalletAddress(network);
+  const usdc = GATEWAY_USDC_ARC;
+  const iface = new ethers.Interface(GATEWAY_WALLET_WITHDRAWAL_ABI);
+  const call: GatewayCallProvider['call'] =
+    opts?.call ??
+    (async ({ to, data }: { to: string; data: string }) => {
+      const provider = new ethers.JsonRpcProvider(opts?.rpcUrl ?? GATEWAY_ARC_MAINNET_RPC_URL);
+      return provider.call({ to, data });
+    });
+  const readUint = async (fn: string, params: unknown[]): Promise<string> => {
+    const data = iface.encodeFunctionData(fn, params);
+    const raw = await call({ to: wallet, data });
+    try {
+      const [value] = iface.decodeFunctionResult(fn, raw) as unknown as [bigint];
+      return BigInt(value).toString();
+    } catch {
+      throw new GatewayApiError('The withdrawal status could not be read. Try again.');
+    }
+  };
+  const [withdrawalDelayBlocks, withdrawalBlock, availableBalance, withdrawingBalance, withdrawableBalance, totalBalance] =
+    await Promise.all([
+      readUint('withdrawalDelay', []),
+      readUint('withdrawalBlock', [usdc, who]),
+      readUint('availableBalance', [usdc, who]),
+      readUint('withdrawingBalance', [usdc, who]),
+      readUint('withdrawableBalance', [usdc, who]),
+      readUint('totalBalance', [usdc, who]),
+    ]);
+  let currentBlock = '0';
+  try {
+    currentBlock = (
+      opts?.getBlockNumber
+        ? await opts.getBlockNumber()
+        : await new ethers.JsonRpcProvider(opts?.rpcUrl ?? GATEWAY_ARC_MAINNET_RPC_URL).getBlockNumber()
+    ).toString();
+  } catch {
+    // A missed block number only means the "ready" check falls back
+    // to the withdrawable balance below — never a crash.
+    currentBlock = '0';
+  }
+  return {
+    withdrawalDelayBlocks,
+    withdrawalBlock,
+    availableBalance,
+    withdrawingBalance,
+    withdrawableBalance,
+    totalBalance,
+    currentBlock,
+  };
+}
+
+/** Derived withdrawal status — pure, unit-tested.
+ *  - 'ready': the delay has passed AND there is something to collect.
+ *  - 'waiting': a withdrawal is in progress but not collectable yet.
+ *  - 'none': no withdrawal in progress. */
+export type GatewayWithdrawalStatus = 'none' | 'waiting' | 'ready';
+
+export function deriveGatewayWithdrawalStatus(state: GatewayWithdrawalState): GatewayWithdrawalStatus {
+  const withdrawable = BigInt(state.withdrawableBalance || '0');
+  if (withdrawable > 0n) return 'ready';
+  const withdrawing = BigInt(state.withdrawingBalance || '0');
+  const block = BigInt(state.withdrawalBlock || '0');
+  if (withdrawing > 0n || block > 0n) return 'waiting';
+  return 'none';
+}
+
+/** One withdrawal in progress, as tracked on this device. Persisted
+ *  in kv (identifiers + amounts only — no secrets) so the wait
+ *  survives an app restart. `initiatedAt` is the wall-clock time the
+ *  user started it on this device; the ready estimate is
+ *  initiatedAt + GATEWAY_WITHDRAWAL_DELAY_MS (~7 days). A withdrawal
+ *  started on another device is not tracked here — the unified
+ *  balance still shows the moved amount, and the on-chain state is
+ *  the truth. */
+export interface GatewayWithdrawalRecord {
+  status: 'initiated' | 'ready';
+  amountUsdc: string;
+  initiatedAt: number;
+  withdrawalBlock: string;
+  txHash: string | null;
+}
+
+/** kv key for the in-progress withdrawal record. */
+export const GATEWAY_WITHDRAWAL_RECORD_KEY = 'stelix.circle.gatewayWithdrawal.v1';
+
+/** Parse a stored withdrawal record. Tolerant: anything malformed
+ *  parses as null (no withdrawal tracked) — a corrupt stored value
+ *  never shows a fake withdrawal. */
+export function parseGatewayWithdrawalRecord(raw: unknown): GatewayWithdrawalRecord | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.status !== 'initiated' && r.status !== 'ready') return null;
+  if (typeof r.amountUsdc !== 'string' || !/^\d+(\.\d+)?$/.test(r.amountUsdc)) return null;
+  if (typeof r.initiatedAt !== 'number' || !Number.isFinite(r.initiatedAt)) return null;
+  if (typeof r.withdrawalBlock !== 'string' || !/^\d+$/.test(r.withdrawalBlock)) return null;
+  return {
+    status: r.status,
+    amountUsdc: r.amountUsdc,
+    initiatedAt: r.initiatedAt,
+    withdrawalBlock: r.withdrawalBlock,
+    txHash: typeof r.txHash === 'string' ? r.txHash : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Self-custody mint — the fallback for when the Forwarding Service is
+// unavailable (Task 2b, lib only — see the header comment).
+//
+// POST /v1/transfer WITHOUT enableForwarder returns an attestation
+// payload + signature. Anyone can submit them to the destination
+// chain's GatewayMinter: gatewayMint(attestationPayload, signature)
+// mints the USDC to the destinationRecipient in the intent. The
+// Circle wallet is Arc-only, so it cannot submit a mint on another
+// chain — the mint must be submitted by a wallet on the destination
+// chain with gas there. There is no custodial submit UI yet; the
+// Forwarding Service (enableForwarder=true, the normal path) submits
+// the mint, so this is a recovery path, not a second send flow.
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the gatewayMint calldata for a self-custody mint: the
+ * attestation payload + signature from a no-forwarder
+ * POST /v1/transfer response, submitted to the destination chain's
+ * GatewayMinter. Pure — it signs and sends nothing. Throws on a
+ * malformed attestation or signature (both must be 0x hex).
+ */
+export function buildGatewayMintCallData(args: {
+  network: GatewayNetwork;
+  attestation: string;
+  signature: string;
+}): { contractAddress: string; callData: string } {
+  const attestation = args.attestation.trim();
+  const signature = args.signature.trim();
+  if (!/^0x[0-9a-fA-F]*$/.test(attestation) || attestation.length < 4) {
+    throw new Error('The mint attestation was invalid. Nothing was sent.');
+  }
+  if (!/^0x[0-9a-fA-F]*$/.test(signature) || signature.length < 4) {
+    throw new Error('The mint signature was invalid. Nothing was sent.');
+  }
+  const iface = new ethers.Interface(GATEWAY_MINTER_ABI);
+  return {
+    contractAddress: gatewayMinterAddress(args.network),
+    callData: iface.encodeFunctionData('gatewayMint', [attestation, signature]),
+  };
 }

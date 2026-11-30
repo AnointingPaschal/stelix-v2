@@ -96,6 +96,8 @@ import { validateFeePayload, type FeeConfig } from '../lib/fees'
 import { HISTORY_SETTING_KEYS, parseHistorySettings, validateHistorySettingsInput, type HistorySettings } from '../lib/historySettings'
 import { parseRpcNodeRow, validateRpcNodeInput, validateRpcNodePatch, type RpcNodeRow } from '../lib/rpcNodes'
 import { CIRCLE_ARC_SETTING_KEYS, CIRCLE_USYC_YIELD_SETTING_KEYS, parseCircleArcSettings, parseCircleUsycYieldSettings, validateCircleArcSettingsInput, validateCircleUsycYieldSettingsInput, type CircleArcSettings, type CircleUsycYieldSettings } from '../lib/circleTokens'
+import { CIRCLE_PRODUCT_SETTING_KEYS, parseCircleProducts, validateCircleProductsInput, type CircleProducts } from '../lib/circleProducts'
+import { CIRCLE_CRED_FACEBOOK_CLIENT_TOKEN_KEY, CIRCLE_CRED_SMTP_PASSWORD_KEY, CIRCLE_CREDENTIAL_SETTING_KEYS, parseCircleSignInCredentialsAdmin, validateCircleCredentialsInput, type CircleSignInCredentialsAdmin } from '../lib/circleCredentials'
 import { requiredTokensForSale, smallestToWhole, tokensCoverHardCap } from '../lib/launchTerms'
 import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from '../lib/tokenEdit'
 import { decodePoolAddress, decodeSlot0, decodeUint128, getPoolCalldata, poolPrices, STX_USDC_FEE_TIER, UNISWAP_V3_FACTORY_ARC_MAINNET } from '../lib/pool'
@@ -735,6 +737,18 @@ async function getEffectiveCircleApiKey(env: Env): Promise<string | null> {
   return (await getStoredApiKey(env, API_KEY_CIRCLE_NAME)) ?? env.CIRCLE_API_KEY ?? null
 }
 
+/** Whether a named key exists in the api_keys store (presence only —
+ *  the value is never read here). Used for the sign-in credentials
+ *  presence map in GET /api/circle/config. */
+async function hasStoredApiKey(env: Env, name: string): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare('SELECT id FROM api_keys WHERE name = ?').bind(name).first<{ id: number }>()
+    return Boolean(row)
+  } catch {
+    return false
+  }
+}
+
 async function rpcCall(rpcUrl: string, method: string, params: unknown[]): Promise<unknown> {
   // Reads only (eth_getCode / eth_call), so retries are safe. The Arc
   // mainnet RPC answers in ~35–60 ms from the Workers runtime when
@@ -1003,6 +1017,55 @@ async function getCircleAuthMethods(env: Env): Promise<CircleAuthMethods> {
   })
 }
 
+/** Circle product switches (Admin → Circle Products, Task 2). The
+ *  four new switches live in admin_settings (see
+ *  src/lib/circleProducts.ts); usycYield / arc / socialLogin reuse
+ *  their existing flags (USYC yield gate, ARC gate, per-method auth
+ *  flags) — this getter merges them, it never writes a second copy.
+ *  Served to the wallet in /api/sync as the nested `circleProducts`
+ *  object. Defaults apply when nothing is saved yet (new products
+ *  ON; USYC yield / ARC OFF). Never serves push tokens or secrets. */
+async function getCircleProducts(env: Env): Promise<CircleProducts> {
+  const [usycYield, arc, auth] = await Promise.all([
+    getCircleUsycYieldSettings(env),
+    getCircleArcSettings(env),
+    getCircleAuthMethods(env),
+  ])
+  return parseCircleProducts({
+    gateway: await getSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.gateway),
+    bridge: await getSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.bridge),
+    eurc: await getSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.eurc),
+    cirbtc: await getSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.cirbtc),
+    usycYield: usycYield.enabled,
+    arc: arc.enabled,
+    socialLogin: auth.google || auth.apple || auth.facebook,
+  })
+}
+
+/** Circle sign-in credentials (Task 3). Public identifiers from
+ *  admin_settings (see src/lib/circleCredentials.ts); the two secrets
+ *  are reported as presence only — their values are never read here,
+ *  never returned, never put in /api/sync. Served to the wallet in
+ *  GET /api/circle/config as `credentials` (the app reads them for
+ *  display / diagnostics only — the native SDK takes no client IDs at
+ *  runtime). */
+async function getCircleCredentials(env: Env): Promise<CircleSignInCredentialsAdmin> {
+  const [facebookClientTokenPresent, smtpPasswordPresent] = await Promise.all([
+    hasStoredApiKey(env, CIRCLE_CRED_FACEBOOK_CLIENT_TOKEN_KEY),
+    hasStoredApiKey(env, CIRCLE_CRED_SMTP_PASSWORD_KEY),
+  ])
+  return parseCircleSignInCredentialsAdmin({
+    googleWebClientId: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.googleWebClientId),
+    facebookAppId: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.facebookAppId),
+    appleServicesId: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.appleServicesId),
+    smtpHost: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.smtpHost),
+    smtpPort: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.smtpPort),
+    smtpUsername: await getSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS.smtpUsername),
+    facebookClientTokenPresent,
+    smtpPasswordPresent,
+  })
+}
+
 async function mainnetGate(env: Env, chainId: string): Promise<{ pass: boolean; reasons: string[] }> {
   const reasons: string[] = []
   const latestRun = await env.DB.prepare(
@@ -1235,6 +1298,7 @@ export default {
       const historySettings = await getHistorySettings(env)
       const circleArc = await getCircleArcSettings(env)
       const circleUsycYield = await getCircleUsycYieldSettings(env)
+      const circleProducts = await getCircleProducts(env)
       const rpcNodes = await getEnabledRpcNodes(env)
       return json({
         version,
@@ -1257,6 +1321,12 @@ export default {
         circleArcEnabled: circleArc.enabled,
         circleArcAddress: circleArc.address,
         circleUsycYieldEnabled: circleUsycYield.enabled,
+        // Circle product switches (Admin → Circle Products): the
+        // nested object the wallet parses (see
+        // apps/mobile/src/lib/circleProducts.ts). The flat
+        // circleArcEnabled / circleUsycYieldEnabled fields above
+        // stay as the reused gates' own shape.
+        circleProducts,
       })
     }
 
@@ -1646,6 +1716,12 @@ export default {
         // Console (PIN only until the admin enables more). The wallet
         // renders only these — never a probed or guessed list.
         authMethods: await getCircleAuthMethods(env),
+        // Sign-in credentials the admin saved (Admin → Circle →
+        // Sign-in credentials). Public identifiers + a presence map
+        // for the secrets — never a secret value. The app reads them
+        // for display / diagnostics only: the native SDK takes no
+        // client IDs at runtime.
+        credentials: await getCircleCredentials(env),
         note,
       })
     }
@@ -2966,6 +3042,123 @@ export default {
       const saved = await getCircleAuthMethods(env)
       const on = keys.filter((k) => saved[k])
       await audit(env, authed, 'circle.auth_methods_set', `Circle sign-in methods saved — on: ${on.length > 0 ? on.join(', ') : 'none'}`)
+      return json({ ok: true, ...saved })
+    }
+
+    // ---- Circle product switches (Task 2 — Circle Products page) ----
+    // GET/POST /api/admin/circle-products (admin session required).
+    // The four new switches live in admin_settings (see
+    // src/lib/circleProducts.ts); usycYield / arc / socialLogin are
+    // written through their OWN settings here — this route never
+    // writes a second copy of those keys:
+    // - usycYield -> circle_usyc_yield_enabled (same switch as the
+    //   Circle page's USYC yield gate),
+    // - arc -> circle_arc_enabled (same switch as the Circle page's
+    //   ARC gate; the address stays on the Circle page),
+    // - socialLogin -> circle_auth_google + apple + facebook together
+    //   (fine-tuning stays on the Circle page).
+    // POST accepts a partial update — only the keys present are
+    // changed. Every save bumps the sync version, so the wallet hides
+    // / disables the product within ~45s.
+    if (path === '/api/admin/circle-products' && req.method === 'GET') {
+      return json({ ok: true, ...(await getCircleProducts(env)) })
+    }
+    if (path === '/api/admin/circle-products' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateCircleProductsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      if ('gateway' in settings) {
+        await setSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.gateway, settings.gateway ? '1' : '0')
+      }
+      if ('bridge' in settings) {
+        await setSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.bridge, settings.bridge ? '1' : '0')
+      }
+      if ('eurc' in settings) {
+        await setSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.eurc, settings.eurc ? '1' : '0')
+      }
+      if ('cirbtc' in settings) {
+        await setSetting(env, CIRCLE_PRODUCT_SETTING_KEYS.cirbtc, settings.cirbtc ? '1' : '0')
+      }
+      if ('usycYield' in settings) {
+        await setSetting(env, CIRCLE_USYC_YIELD_SETTING_KEYS.enabled, settings.usycYield ? '1' : '0')
+      }
+      if ('arc' in settings) {
+        await setSetting(env, CIRCLE_ARC_SETTING_KEYS.enabled, settings.arc ? '1' : '0')
+      }
+      if ('socialLogin' in settings) {
+        const on = settings.socialLogin ? '1' : '0'
+        await setSetting(env, CIRCLE_AUTH_METHOD_KEYS.google, on)
+        await setSetting(env, CIRCLE_AUTH_METHOD_KEYS.apple, on)
+        await setSetting(env, CIRCLE_AUTH_METHOD_KEYS.facebook, on)
+      }
+      await bumpSync(env)
+      const saved = await getCircleProducts(env)
+      const off = (Object.keys(saved) as (keyof CircleProducts)[]).filter((k) => !saved[k])
+      await audit(env, authed, 'circle.products_set', `Circle products saved — off: ${off.length > 0 ? off.join(', ') : 'none'}`)
+      return json({ ok: true, ...saved })
+    }
+
+    // ---- Circle sign-in credentials (Task 3) ----
+    // GET/POST /api/admin/circle-credentials (admin session required).
+    // Public identifiers live in admin_settings (see
+    // src/lib/circleCredentials.ts); the two secrets live in the
+    // api_keys table, AES-GCM encrypted with a key derived from
+    // CONFIG_SIGNING_SECRET (the same store as the Circle API key).
+    // GET never returns a secret value — only presence. POST accepts
+    // a partial update: a public field saves its value (null / ''
+    // clears it), a secret field saves a new value only when present
+    // and non-empty, and `clear*` deletes the stored secret. Saving
+    // a secret without CONFIG_SIGNING_SECRET is refused (503) rather
+    // than stored unencrypted. Every save bumps the sync version, so
+    // the wallet picks the identifiers up within ~45s.
+    if (path === '/api/admin/circle-credentials' && req.method === 'GET') {
+      return json({ ok: true, ...(await getCircleCredentials(env)) })
+    }
+    if (path === '/api/admin/circle-credentials' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { settings, errors } = validateCircleCredentialsInput(body)
+      if (!settings) return json({ error: errors[0] ?? 'invalid settings', details: errors }, 400)
+      const needsSecretStore =
+        (settings.facebookClientToken !== undefined && settings.facebookClientToken !== '') ||
+        (settings.smtpPassword !== undefined && settings.smtpPassword !== '') ||
+        settings.clearFacebookClientToken === true ||
+        settings.clearSmtpPassword === true
+      if (needsSecretStore && !env.CONFIG_SIGNING_SECRET) {
+        return json({ error: 'CONFIG_SIGNING_SECRET is not set. Set it with: wrangler pages secret put CONFIG_SIGNING_SECRET --project-name stelix-admin. Secrets are never stored unencrypted, so nothing was saved.' }, 503)
+      }
+      const pubKeys: (keyof typeof CIRCLE_CREDENTIAL_SETTING_KEYS)[] = [
+        'googleWebClientId', 'facebookAppId', 'appleServicesId', 'smtpHost', 'smtpPort', 'smtpUsername',
+      ]
+      for (const key of pubKeys) {
+        if (!(key in settings)) continue
+        const value = settings[key]
+        if (value === null || value === undefined) await deleteSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS[key])
+        else await setSetting(env, CIRCLE_CREDENTIAL_SETTING_KEYS[key], String(value))
+      }
+      const saveSecret = async (name: string, value: string) => {
+        const key = await deriveApiKeyEncryptionKey(env.CONFIG_SIGNING_SECRET as string)
+        const encrypted = await encryptApiKeyValue(key, value)
+        const hint = maskApiKeyHint(value)
+        await env.DB.prepare(
+          `INSERT INTO api_keys (name, hint, value, updated_by, updated_at) VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(name) DO UPDATE SET hint = excluded.hint, value = excluded.value, updated_by = excluded.updated_by, updated_at = datetime('now')`,
+        ).bind(name, hint, encrypted, authed).run()
+      }
+      if (settings.facebookClientToken) {
+        await saveSecret(CIRCLE_CRED_FACEBOOK_CLIENT_TOKEN_KEY, settings.facebookClientToken)
+      }
+      if (settings.clearFacebookClientToken === true) {
+        await env.DB.prepare('DELETE FROM api_keys WHERE name = ?').bind(CIRCLE_CRED_FACEBOOK_CLIENT_TOKEN_KEY).run()
+      }
+      if (settings.smtpPassword) {
+        await saveSecret(CIRCLE_CRED_SMTP_PASSWORD_KEY, settings.smtpPassword)
+      }
+      if (settings.clearSmtpPassword === true) {
+        await env.DB.prepare('DELETE FROM api_keys WHERE name = ?').bind(CIRCLE_CRED_SMTP_PASSWORD_KEY).run()
+      }
+      await bumpSync(env)
+      const saved = await getCircleCredentials(env)
+      await audit(env, authed, 'circle.credentials_set', 'Circle sign-in credentials saved (public identifiers in admin_settings; secrets encrypted at rest, values never logged or returned)')
       return json({ ok: true, ...saved })
     }
 

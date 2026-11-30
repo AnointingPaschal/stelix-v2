@@ -23,6 +23,7 @@ import Maintenance from './pages/Maintenance'
 import Security from './pages/Security'
 import Cyber from './pages/Cyber'
 import Circle from './pages/Circle'
+import CircleProducts from './pages/CircleProducts'
 import Audit from './pages/Audit'
 export default function App() {
   return <Routes>
@@ -50,6 +51,7 @@ export default function App() {
       <Route path="/support" element={<Support />} />
       <Route path="/contract-audit" element={<ContractAudit />} />
       <Route path="/circle" element={<Circle />} />
+      <Route path="/circle-products" element={<CircleProducts />} />
       <Route path="/audit" element={<Audit />} />
     </Route>
     <Route path="*" element={<Navigate to="/dashboard" replace />} />

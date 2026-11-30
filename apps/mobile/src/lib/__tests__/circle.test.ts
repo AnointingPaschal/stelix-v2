@@ -15,6 +15,7 @@ import {
   CIRCLE_BACKEND_NOT_READY_MESSAGE,
   CIRCLE_GATEWAY_MINTER_ARC_MAINNET,
   CIRCLE_GATEWAY_WALLET_ARC_MAINNET,
+  CIRCLE_LINKED_METHOD_ORDER,
   CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
   CIRCLE_USDC_ARC_MAINNET,
   DEFAULT_CIRCLE_AUTH_METHODS,
@@ -47,11 +48,14 @@ import {
   parseCircleDeviceToken,
   parseCircleLoginResult,
   parseCircleRefreshedSession,
+  parseCircleSignInCredentials,
   parseCircleUser,
   parseCircleUserSession,
   parseCircleWallets,
+  parseLinkedMethods,
   performSocialLogin,
   probeCircleSupport,
+  recordLinkedMethod,
   refreshCircleLoginSession,
   requestCircleDeviceToken,
   selectActiveCircleWallet,
@@ -908,5 +912,84 @@ describe('social / email sign-in — device-token + refresh endpoints (Item 3)',
     ]);
     expect(seen[0].url).not.toContain('userId=');
     expect(seen[0].headers).toMatchObject({ 'X-Circle-User-Token': 'login-token' });
+  });
+});
+
+
+describe('linked sign-in methods (Task 1b — redundancy, no SDK link API)', () => {
+  it('parseLinkedMethods: empty / garbage / unknown methods → []', () => {
+    expect(parseLinkedMethods(null)).toEqual([]);
+    expect(parseLinkedMethods('pin')).toEqual([]);
+    expect(parseLinkedMethods([{ method: 'carrier-pigeon' }])).toEqual([]);
+  });
+
+  it('parseLinkedMethods: keeps known methods, fills a missing label / time, normalises to render order', () => {
+    const parsed = parseLinkedMethods([
+      { method: 'emailOtp', label: 'a@b.com' },
+      { method: 'google', label: 'x@gmail.com' },
+      { method: 'pin' },
+    ]);
+    expect(parsed.map((m) => m.method)).toEqual(['pin', 'google', 'emailOtp']);
+    expect(parsed[1].label).toBe('x@gmail.com');
+    expect(parsed[2].linkedAt).toBe(0);
+    expect(parsed[0].label).toBe(CIRCLE_AUTH_METHOD_LABELS.pin);
+  });
+
+  it('recordLinkedMethod: adds, never duplicates, keeps render order, refreshes label + time', () => {
+    const added = recordLinkedMethod([], 'google', 'Google', 1000);
+    expect(added).toEqual([{ method: 'google', label: 'Google', linkedAt: 1000 }]);
+    const two = recordLinkedMethod([{ method: 'pin', label: 'PIN', linkedAt: 1 }], 'google', 'Google', 1000);
+    expect(two.map((m) => m.method)).toEqual(['pin', 'google']);
+    const deduped = recordLinkedMethod([{ method: 'google', label: 'Google', linkedAt: 1 }], 'google', 'Google', 5000);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].linkedAt).toBe(5000);
+    const ordered = recordLinkedMethod(
+      [{ method: 'google', label: 'Google', linkedAt: 1 }, { method: 'pin', label: 'PIN', linkedAt: 1 }],
+      'emailOtp',
+      'new@x.com',
+      2000,
+    );
+    expect(ordered.map((m) => m.method)).toEqual(
+      CIRCLE_LINKED_METHOD_ORDER.filter((m) => ['pin', 'google', 'emailOtp'].includes(m)),
+    );
+    const relabelled = recordLinkedMethod([{ method: 'emailOtp', label: 'old@x.com', linkedAt: 1 }], 'emailOtp', 'new@x.com', 3000);
+    expect(relabelled[0].label).toBe('new@x.com');
+    expect(relabelled[0].linkedAt).toBe(3000);
+  });
+});
+
+describe('parseCircleSignInCredentials (Task 3 — public IDs + presence map, never secrets)', () => {
+  it('returns null for a missing / non-object body', () => {
+    expect(parseCircleSignInCredentials(null)).toBeNull();
+    expect(parseCircleSignInCredentials('nope')).toBeNull();
+  });
+
+  it('parses public identifiers and the presence map', () => {
+    const parsed = parseCircleSignInCredentials({
+      googleWebClientId: '123456789012-abcdefghijklmnopqrstuvwxyz123456.apps.googleusercontent.com',
+      facebookAppId: '1234567890123456',
+      appleServicesId: 'com.stelix.signin',
+      smtpHost: 'smtp.gmail.com',
+      smtpPort: 587,
+      smtpUsername: 'you@example.com',
+      present: { googleWebClientId: true, facebookClientToken: true, smtpPassword: false },
+    });
+    expect(parsed?.googleWebClientId).toContain('.apps.googleusercontent.com');
+    expect(parsed?.facebookAppId).toBe('1234567890123456');
+    expect(parsed?.appleServicesId).toBe('com.stelix.signin');
+    expect(parsed?.smtpPort).toBe(587);
+    expect(parsed?.present.facebookClientToken).toBe(true);
+    expect(parsed?.present.smtpPassword).toBe(false);
+  });
+
+  it('only the port is range-checked — identifiers are display-only on the phone (format is validated in the admin)', () => {
+    const parsed = parseCircleSignInCredentials({
+      googleWebClientId: 'not-a-client-id',
+      smtpPort: 99999,
+    });
+    expect(parsed?.googleWebClientId).toBe('not-a-client-id');
+    expect(parsed?.smtpPort).toBeNull();
+    const stringPort = parseCircleSignInCredentials({ smtpPort: '587' });
+    expect(stringPort?.smtpPort).toBeNull();
   });
 });

@@ -678,6 +678,165 @@ export interface CircleConfigResponse {
   /** Sign-in methods the admin switched on to mirror Circle Console.
    *  Absent on old backends — the caller falls back to PIN-only. */
   authMethods?: CircleAuthMethods;
+  /** Sign-in credentials the admin saved (Admin → Circle → Sign-in
+   *  credentials). Public identifiers + a presence map for the
+   *  secrets — never a secret value. Absent on old backends. The
+   *  app reads these for display / diagnostics only: the Circle
+   *  native SDK takes no client IDs at runtime (it reads its own
+   *  bundled config — google-services.json, strings.xml, the
+   *  entitlements), so no field here configures a sign-in on the
+   *  phone. See parseCircleSignInCredentials. */
+  credentials?: CircleSignInCredentials;
+}
+
+// ---------------------------------------------------------------------------
+// Linked sign-in methods (Task 1b, 2026-11-30) — redundancy across
+// sign-ins, recorded on this device only.
+//
+// The Circle RN SDK 2.2.9 has NO link / unlink / add-auth-method API
+// (verified in node_modules/@circle-fin/w3s-pw-react-native-sdk — the
+// IWalletSdk surface is init / setSecurityQuestions / execute /
+// verifyOTP / performLogin / performLogout / setBiometricsPin / … —
+// no link or unlink), and Circle's server device-token endpoints
+// take no userId, so a social / email sign-in resolves to a DIFFERENT
+// Circle user (and a different wallet set) than the PIN device user.
+// "Linking" therefore cannot attach a second method to the SAME
+// Circle wallet. What the app CAN do honestly: remember, per device,
+// which sign-in methods have successfully signed in here, so the
+// user can switch between them when one is later switched off —
+// each method opens its own wallet, and the Settings screen says so
+// plainly before the user taps. performLogout only logs out of a
+// provider session; it does not remove a method, so there is no
+// Unlink action — the Settings copy says how to stop offering a
+// method instead (switch it off in Circle Console).
+// ---------------------------------------------------------------------------
+
+/** One sign-in method this device has successfully used for Circle.
+ *  `label` is the human identity (provider name, or the email
+ *  address for email OTP) — never a token, secret or full user id. */
+export interface CircleLinkedMethod {
+  method: CircleAuthMethod;
+  label: string;
+  linkedAt: number;
+}
+
+/** kv key for the linked-methods list (identities only — no secrets). */
+export const CIRCLE_LINKED_METHODS_KEY = 'stelix.circle.linkedMethods.v1';
+
+/** Render order for the Settings sign-in list: PIN first, then the
+ *  providers, then email. */
+export const CIRCLE_LINKED_METHOD_ORDER: CircleAuthMethod[] = ['pin', 'google', 'apple', 'facebook', 'emailOtp'];
+
+/** Parse a stored linked-methods list. Tolerant: a missing, corrupt
+ *  or mistyped value parses as [] — a bad stored list never blanks
+ *  the Settings screen. Unknown methods are dropped. */
+export function parseLinkedMethods(raw: unknown): CircleLinkedMethod[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CircleLinkedMethod[] = [];
+  for (const item of raw as unknown[]) {
+    if (!isRecord(item)) continue;
+    const method = item.method;
+    if (method !== 'pin' && method !== 'google' && method !== 'apple' && method !== 'facebook' && method !== 'emailOtp') continue;
+    const label = typeof item.label === 'string' && item.label.trim() !== '' ? item.label.trim() : CIRCLE_AUTH_METHOD_LABELS[method as CircleAuthMethod];
+    const linkedAt = typeof item.linkedAt === 'number' && Number.isFinite(item.linkedAt) ? item.linkedAt : 0;
+    out.push({ method: method as CircleAuthMethod, label, linkedAt });
+  }
+  out.sort((a, b) => CIRCLE_LINKED_METHOD_ORDER.indexOf(a.method) - CIRCLE_LINKED_METHOD_ORDER.indexOf(b.method));
+  return out;
+}
+
+/** Record a successful sign-in with `method` (pure list transform):
+ *  upserts the method (refreshing its label + time), keeps the render
+ *  order, and never duplicates. The provider persists the result. */
+export function recordLinkedMethod(
+  list: CircleLinkedMethod[],
+  method: CircleAuthMethod,
+  label: string,
+  now: number = Date.now(),
+): CircleLinkedMethod[] {
+  const clean = label.trim() !== '' ? label.trim() : CIRCLE_AUTH_METHOD_LABELS[method];
+  const next = list.filter((m) => m.method !== method);
+  next.push({ method, label: clean, linkedAt: now });
+  next.sort((a, b) => CIRCLE_LINKED_METHOD_ORDER.indexOf(a.method) - CIRCLE_LINKED_METHOD_ORDER.indexOf(b.method));
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in credentials (Task 3, 2026-11-30) — what the admin saved for
+// each sign-in method, served in GET /api/circle/config `credentials`.
+//
+// BUILD-TIME vs RUNTIME — read this before assuming an admin field
+// makes a method work on the phone:
+// - Google Web client ID: the native Google sign-in reads it from the
+//   BUNDLED google-services.json (Android) / GoogleService-Info.plist
+//   (iOS) — the RN SDK's performLogin takes no client ID. The admin
+//   field records the value so the admin page and Console stay in
+//   sync; it does NOT replace the Firebase files, and the same value
+//   must also be pasted in Circle Console (Social Logins → Google).
+// - Facebook App ID / Client Token: baked into Android strings.xml
+//   at prebuild (FACEBOOK_APP_ID / FACEBOOK_CLIENT_TOKEN env) and the
+//   iOS AppDelegate FBSDK wiring. The admin fields record them; a
+//   fresh EAS build with those env vars is still required.
+// - Apple Services ID: used ONLY in Circle Console (Social Logins →
+//   Apple). No native file needs it; the admin field records it.
+// - SMTP host / port / username / password: the OTP email is sent by
+//   CIRCLE, from the SMTP provider configured in Circle Console
+//   (Social Logins → Email OTP). The app never sends email. The
+//   admin fields record what was configured in Console.
+// The app therefore stores these values for display / diagnostics
+// only and never passes them to the SDK. Secrets are never served:
+// `present` says only whether a secret is saved.
+// ---------------------------------------------------------------------------
+
+/** Sign-in credentials as served by GET /api/circle/config. All
+ *  values are public identifiers except the `present` map, which
+ *  reports only whether each secret is saved — never the value. */
+export interface CircleSignInCredentials {
+  googleWebClientId: string | null;
+  facebookAppId: string | null;
+  appleServicesId: string | null;
+  smtpHost: string | null;
+  smtpPort: number | null;
+  smtpUsername: string | null;
+  present: {
+    googleWebClientId: boolean;
+    facebookAppId: boolean;
+    facebookClientToken: boolean;
+    appleServicesId: boolean;
+    smtpHost: boolean;
+    smtpPassword: boolean;
+  };
+}
+
+/** Parse the `credentials` object from a GET /api/circle/config
+ *  body. Returns null when absent or malformed — the caller treats
+ *  that as "no credentials saved", never as a guess. */
+export function parseCircleSignInCredentials(body: unknown): CircleSignInCredentials | null {
+  if (!isRecord(body)) return null;
+  const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+  const portRaw = body.smtpPort;
+  const port =
+    typeof portRaw === 'number' && Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535
+      ? portRaw
+      : null;
+  const presentRaw = isRecord(body.present) ? body.present : {};
+  const present = {
+    googleWebClientId: presentRaw.googleWebClientId === true,
+    facebookAppId: presentRaw.facebookAppId === true,
+    facebookClientToken: presentRaw.facebookClientToken === true,
+    appleServicesId: presentRaw.appleServicesId === true,
+    smtpHost: presentRaw.smtpHost === true,
+    smtpPassword: presentRaw.smtpPassword === true,
+  };
+  return {
+    googleWebClientId: str(body.googleWebClientId),
+    facebookAppId: str(body.facebookAppId),
+    appleServicesId: str(body.appleServicesId),
+    smtpHost: str(body.smtpHost),
+    smtpPort: port,
+    smtpUsername: str(body.smtpUsername),
+    present,
+  };
 }
 
 /** Parse a POST /api/circle/session body. Returns null on wrong shape. */
@@ -1224,6 +1383,7 @@ export async function getCircleConfig(): Promise<CircleConfigResponse | null> {
         ? (body.blockchains as unknown[]).filter((b): b is string => typeof b === 'string')
         : undefined,
       authMethods: parseCircleAuthMethods(body.authMethods) ?? undefined,
+      credentials: parseCircleSignInCredentials(body.credentials) ?? undefined,
     };
   } catch {
     return null;

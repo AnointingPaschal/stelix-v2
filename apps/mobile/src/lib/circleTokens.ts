@@ -65,6 +65,7 @@ import { ethers } from 'ethers';
 import { CIRCLE_USDC_ARC_MAINNET } from './circle';
 import type { ChainConfig } from './chains';
 import type { ImportedToken, RegistryTokenInput } from './balances';
+import type { CircleProducts } from './circleProducts';
 
 /** ARC Mainnet chain id in the wallet registry. */
 export const CIRCLE_TOKENS_CHAIN_ID = 'arc-mainnet';
@@ -289,6 +290,12 @@ export interface CircleDefaultTokensDeps {
  * ARC metadata is read on-chain; an unreadable ARC contract means ARC
  * is not listed at all. Never throws: any failure yields the rows that
  * could be built (or []).
+ *
+ * Circle Products switches (lib/circleProducts.ts): EURC is skipped
+ * when products.eurc is false and cirBTC when products.cirbtc is
+ * false — the admin switching a product off removes it from the list
+ * within one sync. A null / omitted products object lists both (the
+ * pre-products behaviour), so older callers keep working.
  */
 export async function resolveCircleDefaultTokens(
   chain: ChainConfig,
@@ -296,11 +303,14 @@ export async function resolveCircleDefaultTokens(
   registry: RegistryTokenInput[] = [],
   gate: CircleArcGate | null | undefined = CIRCLE_ARC_GATE_OFF,
   deps: CircleDefaultTokensDeps = {},
+  products?: CircleProducts | null,
 ): Promise<ImportedToken[]> {
   if (chain.id !== CIRCLE_TOKENS_CHAIN_ID) return [];
   const out: ImportedToken[] = [];
   const listed = new Set(already.map((t) => t.address.toLowerCase()));
   for (const def of CIRCLE_DEFAULT_ERC20_DEFS) {
+    if (def.symbol === 'EURC' && products && products.eurc === false) continue;
+    if (def.symbol === 'cirBTC' && products && products.cirbtc === false) continue;
     const key = def.address.toLowerCase();
     if (listed.has(key)) continue;
     if (isRegistryHidden(registry, chain.id, def.address)) continue;

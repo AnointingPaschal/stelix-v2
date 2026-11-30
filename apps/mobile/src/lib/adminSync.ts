@@ -44,6 +44,7 @@
 import { getAdminApiBase, mergeAdminChains, type AdminChainRow } from './adminChains';
 import { VAULT_DEFAULTS, isChainUsable, type ChainConfig } from './chains';
 import { parseCircleArcGate, parseCircleUsycYieldGate, type CircleArcGate, type CircleUsycYieldGate } from './circleTokens';
+import { parseCircleProducts, type CircleProducts } from './circleProducts';
 import { kvGet, kvSet } from './storage';
 import type { AppUpdate } from './appUpdate';
 
@@ -192,6 +193,14 @@ export interface AdminSyncData {
    *  circleUsycYieldEnabled; a payload from before the admin shipped
    *  it parses as OFF. */
   circleUsycYield: CircleUsycYieldGate;
+  /** Circle product switches (Admin → Circle Products, served as the
+   *  nested `circleProducts` object — see lib/circleProducts.ts).
+   *  A switched-off product is hidden / disabled in the app within
+   *  one poll (~45s). Always present after parsing — a payload from
+   *  before the admin shipped them parses as all-on (except USYC
+   *  yield and ARC, which keep their OFF defaults), so an older
+   *  payload never blanks the Circle screen. */
+  circleProducts: CircleProducts;
 }
 
 /** Which History sources render. 'local' = the on-device ledger
@@ -466,6 +475,11 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
     // so a payload from before the admin shipped the control never
     // shows the yield section.
     circleUsycYield: parseCircleUsycYieldGate(body),
+    // Circle product switches (Circle Products page): missing fields
+    // parse as all-on (USYC yield / ARC keep their OFF defaults), so
+    // a payload from before the admin shipped them never hides a
+    // product the user already has.
+    circleProducts: parseCircleProducts(body),
   };
 }
 

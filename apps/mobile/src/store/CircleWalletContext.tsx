@@ -31,9 +31,11 @@ import { ethers } from 'ethers';
 import { getChain } from '../lib/chains';
 import { fetchAdminSync } from '../lib/adminSync';
 import { CIRCLE_ARC_GATE_OFF, CIRCLE_USYC_YIELD_GATE_OFF, type CircleArcGate, type CircleUsycYieldGate } from '../lib/circleTokens';
+import { CIRCLE_PRODUCTS_ALL_ON, type CircleProducts } from '../lib/circleProducts';
 import { recordBroadcastTx } from '../lib/localHistory';
 import {
   CIRCLE_ARC_MAINNET,
+  CIRCLE_LINKED_METHODS_KEY,
   CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
   DEFAULT_CIRCLE_AUTH_METHODS,
   buildContractExecutionChallengeRequest,
@@ -51,8 +53,10 @@ import {
   isCircleLoginMethodError,
   listCircleWallets,
   loadCircleSdk,
+  parseLinkedMethods,
   performSocialLogin,
   probeCircleSupport,
+  recordLinkedMethod,
   refreshCircleLoginSession,
   requestCircleDeviceToken,
   selectActiveCircleWallet,
@@ -61,8 +65,10 @@ import {
   type CircleAuthMethod,
   type CircleAuthMethods,
   type CircleChallenge,
+  type CircleLinkedMethod,
   type CircleLoginSession,
   type CircleSdk,
+  type CircleSignInCredentials,
   type CircleSocialProvider,
   type CircleStatus,
   type CircleUserSession,
@@ -72,11 +78,17 @@ import {
   assertCanSignGatewayBurnIntent,
   buildBurnIntentTypedData,
   buildGatewayDepositSteps,
+  buildGatewayWithdrawalCompleteStep,
+  buildGatewayWithdrawalInitiateStep,
+  deriveGatewayWithdrawalStatus,
   estimateGatewayTransfer,
   fetchGatewayBalances,
+  fetchGatewayWithdrawalState,
   formatUsdcAmount,
+  GATEWAY_WITHDRAWAL_RECORD_KEY,
   gatewayWalletAddress,
   getGatewayChain,
+  parseGatewayWithdrawalRecord,
   parseUsdcAmount,
   pollGatewayTransferStatus,
   stringifyBurnIntentTypedData,
@@ -86,10 +98,11 @@ import {
   GATEWAY_USDC_ARC,
   type GatewayChain,
   type GatewayTransferStatus,
+  type GatewayWithdrawalRecord,
 } from '../lib/gateway';
 import { buildCircleCreateLockChallenge } from '../lib/circleVault';
 import type { CreateLockOnChainParams } from '../lib/vault';
-import { kvGet, kvSet } from '../lib/storage';
+import { kvDelete, kvGet, kvSet } from '../lib/storage';
 
 /** Persisted Circle wallet identifiers only (id + address + chain).
  *  No tokens, no keys, no secrets — those live in memory per session. */
@@ -146,6 +159,25 @@ export interface CircleState {
    *  yield section only when this is on; the section's content is
    *  the honest unavailable state. */
   circleUsycYield: CircleUsycYieldGate;
+  /** Circle product switches (Admin → Circle Products, served in
+   *  /api/sync — see lib/circleProducts.ts). A switched-off product
+   *  is hidden / disabled within one poll (~45s). */
+  circleProducts: CircleProducts;
+  /** Sign-in credentials the admin saved (Admin → Circle → Sign-in
+   *  credentials). Public identifiers + a presence map for the
+   *  secrets — never a secret value. The app reads these for display
+   *  / diagnostics only: the native SDK takes no client IDs at
+   *  runtime (it reads its own bundled config), so no field here
+   *  configures a sign-in on the phone. Null when the backend serves
+   *  none. */
+  signInCredentials: CircleSignInCredentials | null;
+  /** Sign-in methods this device has successfully used for Circle
+   *  (PIN, Google, Apple, Facebook, email) — identities only, no
+   *  secrets. Each method opens its OWN Circle wallet (the SDK has
+   *  no way to link methods to one user), so this list is the
+   *  redundancy: the user can switch sign-ins when one is later
+   *  switched off. */
+  linkedMethods: CircleLinkedMethod[];
   userId: string | null;
   /** True once the Circle PIN has been set in this session. */
   pinSet: boolean;
@@ -197,6 +229,32 @@ export interface CircleState {
     destinationChainId: string;
     amountUsdc: number;
   }) => Promise<{ transferId: string; status: GatewayTransferStatus }>;
+  /** The Gateway withdrawal in progress on this device (null when
+   *  none). Started with initiateGatewayWithdrawal, collected with
+   *  completeGatewayWithdrawal once the ~7-day delay has passed. */
+  gatewayWithdrawal: GatewayWithdrawalRecord | null;
+  /** True while the withdrawal state is being read or written. */
+  gatewayWithdrawalLoading: boolean;
+  /** Re-read the on-chain withdrawal state and update the tracked
+   *  record (waiting -> ready when the delay has passed; clears a
+   *  record that no longer exists on-chain). Never throws. */
+  refreshGatewayWithdrawal: () => Promise<void>;
+  /** Start taking `amountUsdc` out of the unified balance: an
+   *  initiateWithdrawal challenge (approved in the Circle PIN UI).
+   *  The amount leaves the available balance immediately and becomes
+   *  collectable after ~7 days — never instant. Refuses when a
+   *  withdrawal is already in progress (a second start would reset
+   *  the timer). */
+  initiateGatewayWithdrawal: (amountUsdc: number) => Promise<void>;
+  /** Collect a withdrawal whose delay has passed: a withdraw
+   *  challenge (approved in the Circle PIN UI). The USDC lands in
+   *  this Circle wallet on Arc. */
+  completeGatewayWithdrawal: () => Promise<string>;
+  /** Switch back to the PIN sign-in (the device user's Circle
+   *  wallet) after signing in with a social / email method. The
+   *  other wallet stays on Circle's side — signing in with PIN
+   *  opens it again. */
+  signInWithPin: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -225,6 +283,17 @@ async function persistWallets(wallets: CircleWallet[]): Promise<void> {
     await kvSet(CIRCLE_WALLETS_KEY, JSON.stringify(wallets));
   } catch {
     // Best-effort: the in-memory list still works this session.
+  }
+}
+
+/** Load the tracked Gateway withdrawal record from kv (null when
+ *  none was started on this device, or the stored value is corrupt). */
+async function loadWithdrawalRecord(): Promise<GatewayWithdrawalRecord | null> {
+  try {
+    const raw = await kvGet(GATEWAY_WITHDRAWAL_RECORD_KEY);
+    return parseGatewayWithdrawalRecord(raw ? JSON.parse(raw) : null);
+  } catch {
+    return null;
   }
 }
 
@@ -333,6 +402,11 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
   const [backendConfigured, setBackendConfigured] = useState<boolean | null>(null);
   const [circleArc, setCircleArc] = useState<CircleArcGate>(CIRCLE_ARC_GATE_OFF);
   const [circleUsycYield, setCircleUsycYield] = useState<CircleUsycYieldGate>(CIRCLE_USYC_YIELD_GATE_OFF);
+  const [circleProducts, setCircleProducts] = useState<CircleProducts>(CIRCLE_PRODUCTS_ALL_ON);
+  const [signInCredentials, setSignInCredentials] = useState<CircleSignInCredentials | null>(null);
+  const [linkedMethods, setLinkedMethods] = useState<CircleLinkedMethod[]>([]);
+  const [gatewayWithdrawal, setGatewayWithdrawal] = useState<GatewayWithdrawalRecord | null>(null);
+  const [gatewayWithdrawalLoading, setGatewayWithdrawalLoading] = useState(false);
   const [authMethods, setAuthMethods] = useState<CircleAuthMethods>(DEFAULT_CIRCLE_AUTH_METHODS);
   // Methods hidden after a 155720 / 155721 failure (in-memory only —
   // a fresh probe clears them, so a fixed Console shows them again).
@@ -356,6 +430,22 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
 
   const activeWallet = useMemo(() => selectActiveCircleWallet(wallets), [wallets]);
 
+  /** Record a successful sign-in with `method` on this device
+   *  (identities only — no secrets). Best-effort persistence: the
+   *  in-memory list still works this session when storage fails. */
+  const recordLinked = useCallback(
+    async (method: CircleAuthMethod, label: string): Promise<void> => {
+      const next = recordLinkedMethod(linkedMethods, method, label);
+      setLinkedMethods(next);
+      try {
+        await kvSet(CIRCLE_LINKED_METHODS_KEY, JSON.stringify(next));
+      } catch {
+        // Best-effort: the in-memory list still works this session.
+      }
+    },
+    [linkedMethods],
+  );
+
   const refreshStatus = useCallback(async () => {
     setChecking(true);
     try {
@@ -367,6 +457,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       // App ID (the endpoints are what actually create wallets).
       const cfg = await getCircleConfig();
       setBackendConfigured(cfg ? cfg.configured : null);
+      setSignInCredentials(cfg?.credentials ?? null);
       // Sign-in methods the admin switched on (PIN-only fallback when
       // the backend serves none). A fresh probe clears any method
       // hidden after a login failure — a fixed Console shows it again.
@@ -384,6 +475,10 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
         // USYC yield gate: same sync, same fallback — OFF until the
         // admin switches it on.
         setCircleUsycYield(sync.circleUsycYield ?? CIRCLE_USYC_YIELD_GATE_OFF);
+        // Circle product switches: same sync, same fallback — all-on
+        // (USYC / ARC keep their OFF defaults) until the admin
+        // switches a product off.
+        setCircleProducts(sync.circleProducts ?? CIRCLE_PRODUCTS_ALL_ON);
       }
     } finally {
       setChecking(false);
@@ -396,6 +491,18 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     void (async () => {
       await refreshStatus();
       setWallets(await loadPersistedWallets());
+      try {
+        const rawLinked = await kvGet(CIRCLE_LINKED_METHODS_KEY);
+        setLinkedMethods(parseLinkedMethods(rawLinked ? JSON.parse(rawLinked) : null));
+      } catch {
+        setLinkedMethods([]);
+      }
+      try {
+        const rawWithdrawal = await kvGet(GATEWAY_WITHDRAWAL_RECORD_KEY);
+        setGatewayWithdrawal(parseGatewayWithdrawalRecord(rawWithdrawal ? JSON.parse(rawWithdrawal) : null));
+      } catch {
+        setGatewayWithdrawal(null);
+      }
       try {
         setUserId(await getOrCreateCircleDeviceUserId());
       } catch {
@@ -517,6 +624,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       );
       await executeChallenge(challenge);
       setPinSet(true);
+      await recordLinked('pin', 'PIN');
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'PIN setup did not work. Try again.';
       setError(msg);
@@ -524,7 +632,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     } finally {
       setBusy(false);
     }
-  }, [ensureUser, executeChallenge, requireReady]);
+  }, [ensureUser, executeChallenge, recordLinked, requireReady]);
 
   const refreshWallets = useCallback(async (): Promise<void> => {
     if (status !== 'ready') return;
@@ -580,11 +688,31 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
         ...(result.email ?? fallbackEmail ? { email: result.email ?? fallbackEmail } : {}),
         ...(result.name ? { name: result.name } : {}),
       });
+      // Record the method on this device: a social / email sign-in
+      // opens its OWN Circle wallet (the SDK cannot link methods to
+      // one user), so this list is what lets the user switch back
+      // when one method is later switched off.
+      const linkedMethod: CircleAuthMethod =
+        method === 'email'
+          ? 'emailOtp'
+          : result.provider === 'Google'
+            ? 'google'
+            : result.provider === 'Apple'
+              ? 'apple'
+              : result.provider === 'Facebook'
+                ? 'facebook'
+                : 'emailOtp';
+      await recordLinked(
+        linkedMethod,
+        method === 'email'
+          ? (result.email ?? fallbackEmail ?? 'Email')
+          : (result.provider ?? 'Social'),
+      );
       const list = await listWalletsForSession(session);
       setWallets(list);
       await persistWallets(list);
     },
-    [],
+    [recordLinked],
   );
 
   const loginWithSocial = useCallback(
@@ -682,6 +810,33 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
   const loginWithEmailCancel = useCallback(() => {
     setEmailLogin(null);
   }, []);
+
+  /** Switch back to the PIN sign-in (the device user's Circle wallet)
+   *  after signing in with a social / email method. The other
+   *  wallet stays on Circle's side — signing in with PIN opens it
+   *  again. Drops the login session first: ensureUser returns a fresh
+   *  login session while one exists, so the PIN path would never run. */
+  const signInWithPin = useCallback(async (): Promise<void> => {
+    requireReady();
+    setBusy(true);
+    setError(null);
+    try {
+      sessionRef.current = null;
+      setAuthMethod(null);
+      setLoginIdentity(null);
+      const session = await ensureUser();
+      const list = await listWalletsForSession(session);
+      setWallets(list);
+      await persistWallets(list);
+      await recordLinked('pin', 'PIN');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not sign in with PIN. Try again.';
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setBusy(false);
+    }
+  }, [ensureUser, recordLinked, requireReady]);
 
   const createWallet = useCallback(async (): Promise<CircleWallet | null> => {
     requireReady();
@@ -1031,6 +1186,198 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
 
   const clearError = useCallback(() => setError(null), []);
 
+  // --- Gateway withdrawal (Task 2a) -------------------------------------
+  // The 7-day trustless path out of the unified balance. The record
+  // is tracked on this device only (a withdrawal started on another
+  // device is not tracked here); the on-chain state is the truth and
+  // refreshGatewayWithdrawal re-reads it.
+
+  /** Persist the tracked withdrawal record (best-effort). */
+  const persistGatewayWithdrawal = useCallback(async (record: GatewayWithdrawalRecord | null): Promise<void> => {
+    setGatewayWithdrawal(record);
+    try {
+      if (record) await kvSet(GATEWAY_WITHDRAWAL_RECORD_KEY, JSON.stringify(record));
+      else await kvDelete(GATEWAY_WITHDRAWAL_RECORD_KEY);
+    } catch {
+      // Best-effort: the in-memory record still works this session.
+    }
+  }, []);
+
+  /** Re-read the on-chain withdrawal state and update the tracked
+   *  record (waiting -> ready when the delay has passed; clears a
+   *  record that no longer exists on-chain — it was collected
+   *  elsewhere). Never throws. */
+  const refreshGatewayWithdrawal = useCallback(async (): Promise<void> => {
+    if (!activeWallet) return;
+    setGatewayWithdrawalLoading(true);
+    try {
+      const record = await loadWithdrawalRecord();
+      const state = await fetchGatewayWithdrawalState('mainnet', activeWallet.address, {
+        rpcUrl: getChain('arc-mainnet').rpcUrl,
+      });
+      const derived = deriveGatewayWithdrawalStatus(state);
+      if (derived === 'none') {
+        if (record) await persistGatewayWithdrawal(null);
+        return;
+      }
+      // A withdrawal started on another device is not tracked here.
+      if (!record) return;
+      await persistGatewayWithdrawal({
+        ...record,
+        status: derived === 'ready' ? 'ready' : 'initiated',
+        withdrawalBlock: state.withdrawalBlock,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not check the withdrawal. Try again.');
+    } finally {
+      setGatewayWithdrawalLoading(false);
+    }
+  }, [activeWallet, persistGatewayWithdrawal]);
+
+  /** Start taking `amountUsdc` out of the unified balance: an
+   *  initiateWithdrawal challenge (approved in the Circle PIN UI).
+   *  The amount leaves the available balance immediately and becomes
+   *  collectable after ~7 days — never instant. Refuses when a
+   *  withdrawal is already in progress (a second start would reset
+   *  the timer) and when the amount exceeds the available balance. */
+  const initiateGatewayWithdrawal = useCallback(
+    async (amountUsdc: number): Promise<void> => {
+      requireReady();
+      if (!activeWallet) throw new Error('No Circle wallet yet — create one first.');
+      if (!(amountUsdc > 0)) throw new Error('Enter an amount greater than 0.');
+      const existing = await loadWithdrawalRecord();
+      if (existing) {
+        throw new Error('A withdrawal is already in progress — starting another would restart the 7-day wait.');
+      }
+      let amountBaseUnits: string;
+      try {
+        amountBaseUnits = parseUsdcAmount(String(amountUsdc));
+      } catch {
+        throw new Error('Enter an amount in USDC, up to 6 decimal places.');
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const rows = await fetchGatewayBalances('mainnet', { depositor: activeWallet.address });
+        const available = sumAvailableBalance(rows);
+        if (BigInt(amountBaseUnits) > BigInt(available)) {
+          throw new Error(
+            `You have ${formatUsdcAmount(available)} USDC available to use — add more to your balance first.`,
+          );
+        }
+        const session = await ensureUser();
+        const step = buildGatewayWithdrawalInitiateStep({ network: 'mainnet', amountBaseUnits });
+        const challenge = await createCircleChallenge(
+          withLoginAuth(
+            buildContractExecutionChallengeRequest({
+              userId: session.userId,
+              walletId: activeWallet.id,
+              contractAddress: step.contractAddress,
+              abiFunctionSignature: step.abiFunctionSignature,
+              abiParameters: step.abiParameters,
+              callData: step.callData,
+              blockchain: CIRCLE_ARC_MAINNET,
+            }),
+            session,
+          ),
+        );
+        const txHash = await executeChallenge(challenge);
+        if (!txHash) throw new Error('The withdrawal started but could not be confirmed. Check History.');
+        const state = await fetchGatewayWithdrawalState('mainnet', activeWallet.address, {
+          rpcUrl: getChain('arc-mainnet').rpcUrl,
+        });
+        await persistGatewayWithdrawal({
+          status: 'initiated',
+          amountUsdc: String(amountUsdc),
+          initiatedAt: Date.now(),
+          withdrawalBlock: state.withdrawalBlock,
+          txHash,
+        });
+        await recordBroadcastTx({
+          hash: txHash,
+          chain: 'arc-mainnet',
+          wallet: activeWallet.address,
+          type: 'other',
+          tokenSymbol: 'USDC',
+          tokenAddress: GATEWAY_USDC_ARC,
+          amount: String(amountUsdc),
+          amountRaw: amountBaseUnits,
+          from: activeWallet.address,
+          to: gatewayWalletAddress('mainnet'),
+          timestamp: Date.now(),
+        });
+        await refreshUnifiedBalance();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Could not start the withdrawal. Nothing was moved.';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeWallet, ensureUser, executeChallenge, persistGatewayWithdrawal, refreshUnifiedBalance, requireReady],
+  );
+
+  /** Collect a withdrawal whose delay has passed: a withdraw
+   *  challenge (approved in the Circle PIN UI). The USDC lands in
+   *  this Circle wallet on Arc. */
+  const completeGatewayWithdrawal = useCallback(async (): Promise<string> => {
+    requireReady();
+    if (!activeWallet) throw new Error('No Circle wallet yet — create one first.');
+    const record = await loadWithdrawalRecord();
+    if (!record) throw new Error('No withdrawal to collect.');
+    setBusy(true);
+    setError(null);
+    try {
+      const state = await fetchGatewayWithdrawalState('mainnet', activeWallet.address, {
+        rpcUrl: getChain('arc-mainnet').rpcUrl,
+      });
+      if (deriveGatewayWithdrawalStatus(state) !== 'ready') {
+        throw new Error('Not ready yet — the withdrawal becomes collectable about 7 days after it started.');
+      }
+      const session = await ensureUser();
+      const step = buildGatewayWithdrawalCompleteStep({ network: 'mainnet' });
+      const challenge = await createCircleChallenge(
+        withLoginAuth(
+          buildContractExecutionChallengeRequest({
+            userId: session.userId,
+            walletId: activeWallet.id,
+            contractAddress: step.contractAddress,
+            abiFunctionSignature: step.abiFunctionSignature,
+            abiParameters: step.abiParameters,
+            callData: step.callData,
+            blockchain: CIRCLE_ARC_MAINNET,
+          }),
+          session,
+        ),
+      );
+      const txHash = await executeChallenge(challenge);
+      if (!txHash) throw new Error('The withdrawal finished but could not be confirmed. Check History.');
+      await persistGatewayWithdrawal(null);
+      await recordBroadcastTx({
+        hash: txHash,
+        chain: 'arc-mainnet',
+        wallet: activeWallet.address,
+        type: 'other',
+        tokenSymbol: 'USDC',
+        tokenAddress: GATEWAY_USDC_ARC,
+        amount: record.amountUsdc,
+        amountRaw: parseUsdcAmount(record.amountUsdc),
+        from: gatewayWalletAddress('mainnet'),
+        to: activeWallet.address,
+        timestamp: Date.now(),
+      });
+      await refreshUnifiedBalance();
+      return txHash;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not collect the withdrawal. Nothing was moved.';
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setBusy(false);
+    }
+  }, [activeWallet, ensureUser, executeChallenge, persistGatewayWithdrawal, refreshUnifiedBalance, requireReady]);
+
   const value = useMemo<CircleState>(
     () => ({
       status,
@@ -1045,6 +1392,9 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       emailLogin,
       circleArc,
       circleUsycYield,
+      circleProducts,
+      signInCredentials,
+      linkedMethods,
       userId,
       pinSet,
       wallets,
@@ -1053,12 +1403,15 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       error,
       unifiedBalance,
       unifiedBalanceLoading,
+      gatewayWithdrawal,
+      gatewayWithdrawalLoading,
       refreshStatus,
       ensureUser,
       loginWithSocial,
       loginWithEmailStart,
       loginWithEmailVerify,
       loginWithEmailCancel,
+      signInWithPin,
       setupPin,
       createWallet,
       refreshWallets,
@@ -1067,16 +1420,23 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       refreshUnifiedBalance,
       depositToUnifiedBalance,
       sendUnifiedBalance,
+      refreshGatewayWithdrawal,
+      initiateGatewayWithdrawal,
+      completeGatewayWithdrawal,
       clearError,
     }),
     [
       status, statusMessage, checking, backendConfigured, authMethods, visibleAuthMethods,
-      authMethod, loginIdentity, emailLogin, circleArc, circleUsycYield, userId, pinSet,
+      authMethod, loginIdentity, emailLogin, circleArc, circleUsycYield, circleProducts,
+      signInCredentials, linkedMethods, userId, pinSet,
       wallets, activeWallet, busy, error, unifiedBalance, unifiedBalanceLoading,
+      gatewayWithdrawal, gatewayWithdrawalLoading,
       refreshStatus, ensureUser,
       loginWithSocial, loginWithEmailStart, loginWithEmailVerify, loginWithEmailCancel,
+      signInWithPin,
       setupPin, createWallet, refreshWallets, sendUsdc, createVaultLock,
-      refreshUnifiedBalance, depositToUnifiedBalance, sendUnifiedBalance, clearError,
+      refreshUnifiedBalance, depositToUnifiedBalance, sendUnifiedBalance,
+      refreshGatewayWithdrawal, initiateGatewayWithdrawal, completeGatewayWithdrawal, clearError,
     ],
   );
 

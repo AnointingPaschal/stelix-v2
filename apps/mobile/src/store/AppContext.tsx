@@ -37,6 +37,7 @@ import {
 } from '../lib/adminSync';
 import { balanceCacheKey, defaultRowsForChain, fetchBalances, instantTokensForChain, loadBalanceCache, loadImportedTokens, migrateImportedTokensForWallet, rowsBelongToChain, saveBalanceCache, type TokenBalance } from '../lib/balances';
 import { CIRCLE_ARC_GATE_OFF, CIRCLE_USYC_YIELD_GATE_OFF, type CircleArcGate, type CircleUsycYieldGate } from '../lib/circleTokens';
+import { CIRCLE_PRODUCTS_ALL_ON, type CircleProducts } from '../lib/circleProducts';
 import { fetchHistory, filterHistory, type TxRecord } from '../lib/history';
 import { listLocalTxs } from '../lib/localHistory';
 import {
@@ -229,6 +230,10 @@ interface AppState {
    *  Circle screen shows the yield section only when this is on, and
    *  the section's content is the honest unavailable state. */
   circleUsycYield: CircleUsycYieldGate;
+  /** Circle product switches from /api/sync (Admin → Circle
+   *  Products — see lib/circleProducts.ts). A switched-off product
+   *  is hidden / disabled in the app within one poll (~45s). */
+  circleProducts: CircleProducts;
   /** Vault deployment note for the active chain, or null when deployed. */
   vaultNote: string | null;
   /** Dust/spam transfers hidden by default; toggle reveals them. */
@@ -276,6 +281,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rpcNodes, setRpcNodes] = useState<RpcNodeEntry[]>([]);
   const [circleArc, setCircleArc] = useState<CircleArcGate>(CIRCLE_ARC_GATE_OFF);
   const [circleUsycYield, setCircleUsycYield] = useState<CircleUsycYieldGate>(CIRCLE_USYC_YIELD_GATE_OFF);
+  const [circleProducts, setCircleProducts] = useState<CircleProducts>(CIRCLE_PRODUCTS_ALL_ON);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(MAINTENANCE_OFF);
   const [adminLastSyncAt, setAdminLastSyncAt] = useState<number | null>(null);
   const [adminSyncVersion, setAdminSyncVersion] = useState<number | null>(null);
@@ -380,6 +386,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // back to OFF in the sync parser, so an older payload never
     // shows the yield section.
     setCircleUsycYield(data.circleUsycYield ?? CIRCLE_USYC_YIELD_GATE_OFF);
+    // Circle product switches (Circle Products page): missing fields
+    // already fell back to all-on (USYC / ARC keep their OFF
+    // defaults) in the sync parser.
+    setCircleProducts(data.circleProducts ?? CIRCLE_PRODUCTS_ALL_ON);
     void maybeShowUpdate(data.appUpdate);
     // Network mode (admin-controlled testnet/mainnet switch). A flip
     // while a transaction is in progress is DEFERRED — the mode and
@@ -614,7 +624,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // the filter lives in balances.ts, not here.
         hidden: t.hidden,
       }));
-      const res = await fetchBalances(chain.id, chainAddress, imported, registry, circleArc);
+      const res = await fetchBalances(chain.id, chainAddress, imported, registry, circleArc, circleProducts);
       // Stale-refresh guard: a slow fetch for the previous chain (or
       // wallet) resolving AFTER the user switched must never overwrite
       // the new chain's assets — without this, the old chain's rows
@@ -657,7 +667,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [chainAddress, chain.id, address, adminTokens, circleArc]);
+  }, [chainAddress, chain.id, address, adminTokens, circleArc, circleProducts]);
 
   const refreshLocks = useCallback(async () => {
     if (!address) return;
@@ -990,6 +1000,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRpcNodes([]);
     setCircleArc(CIRCLE_ARC_GATE_OFF);
     setCircleUsycYield(CIRCLE_USYC_YIELD_GATE_OFF);
+    setCircleProducts(CIRCLE_PRODUCTS_ALL_ON);
   }, []);
 
   const refreshWallets = useCallback(async () => {
@@ -1042,7 +1053,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       networkMode, transactionActive, setTransactionActive,
       tokens, locks, history, allHistory, notifications, settings,
       discipline,
-      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, vaultNote, showDust,
+      loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
       setOnboarded, setUnlocked, setAddress, setChain,
       addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
       setShowDust, refreshBalances, refreshLocks, refreshAll, resetState,
@@ -1053,7 +1064,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
      maintenance, signingBlocked, maintenanceBlocksAppValue, adminLastSyncAt, adminSyncVersion, dismissAnnouncement,
      networkMode, transactionActive, setTransactionActive,
      tokens, locks, history, allHistory, notifications, settings,
-     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, vaultNote, showDust,
+     discipline, loading, hydrated, error, balancesError, historyError, historyNotice, historySettings, circleArc, circleUsycYield, circleProducts, vaultNote, showDust,
      setChain, addLock, updateLock, addTx, addNotification, markNotificationsRead, updateSettings,
      refreshBalances, refreshLocks, refreshAll, resetState],
   );

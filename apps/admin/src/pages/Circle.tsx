@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Coins, KeyRound, RefreshCw, ShieldCheck, Wallet, Wrench } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { getAddress } from 'ethers'
-import { api, type CircleConfigStatus } from '../lib/api'
+import { api, type CircleConfigStatus, type CircleSignInCredentialsAdmin } from '../lib/api'
 import { CIRCLE_GAS_STATION } from '../lib/circle'
+import { validateCircleCredentialsInput } from '../lib/circleCredentials'
 import { validateCircleArcSettingsInput, validateCircleUsycYieldSettingsInput } from '../lib/circleTokens'
 import { LiveNote, PageHeader, SectionTitle } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
@@ -43,6 +45,24 @@ export default function Circle() {
   // the methods switched on here.
   const [authMethods, setAuthMethods] = useState({ pin: true, google: false, apple: false, facebook: false, emailOtp: false })
   const [authBusy, setAuthBusy] = useState(false)
+  // Sign-in credentials (Task 3) — the values each method needs,
+  // recorded here instead of living only in native config files /
+  // env vars. Public identifiers in admin_settings; the two secrets
+  // in the encrypted api_keys store (never returned — the page shows
+  // only "saved" / "not saved"). See src/lib/circleCredentials.ts
+  // for what each field can and cannot do (build-time vs runtime).
+  const [credentials, setCredentials] = useState<CircleSignInCredentialsAdmin | null>(null)
+  const [credGoogle, setCredGoogle] = useState('')
+  const [credFacebookAppId, setCredFacebookAppId] = useState('')
+  const [credFacebookClientToken, setCredFacebookClientToken] = useState('')
+  const [clearFacebookClientToken, setClearFacebookClientToken] = useState(false)
+  const [credApple, setCredApple] = useState('')
+  const [credSmtpHost, setCredSmtpHost] = useState('')
+  const [credSmtpPort, setCredSmtpPort] = useState('')
+  const [credSmtpUsername, setCredSmtpUsername] = useState('')
+  const [credSmtpPassword, setCredSmtpPassword] = useState('')
+  const [clearSmtpPassword, setClearSmtpPassword] = useState(false)
+  const [credBusy, setCredBusy] = useState(false)
 
   const load = async (showTesting = false) => {
     setError('')
@@ -66,6 +86,16 @@ export default function Circle() {
       const auth = await api.getCircleAuthMethods()
       setAuthMethods(auth)
     } catch { /* Sign-in methods stay at their defaults until they load. */ }
+    try {
+      const creds = await api.getCircleCredentials()
+      setCredentials(creds)
+      setCredGoogle(creds.googleWebClientId ?? '')
+      setCredFacebookAppId(creds.facebookAppId ?? '')
+      setCredApple(creds.appleServicesId ?? '')
+      setCredSmtpHost(creds.smtpHost ?? '')
+      setCredSmtpPort(creds.smtpPort !== null ? String(creds.smtpPort) : '')
+      setCredSmtpUsername(creds.smtpUsername ?? '')
+    } catch { /* Credentials stay blank until they load. */ }
     setTesting(false)
   }
   useEffect(() => { load() }, [])
@@ -149,6 +179,40 @@ export default function Circle() {
     setAuthBusy(false)
   }
 
+  const saveCredentials = async () => {
+    setError(''); setNotice('')
+    const { settings, errors } = validateCircleCredentialsInput({
+      googleWebClientId: credGoogle,
+      facebookAppId: credFacebookAppId,
+      appleServicesId: credApple,
+      smtpHost: credSmtpHost,
+      smtpPort: credSmtpPort,
+      smtpUsername: credSmtpUsername,
+      ...(credFacebookClientToken ? { facebookClientToken: credFacebookClientToken } : {}),
+      ...(clearFacebookClientToken ? { clearFacebookClientToken: true } : {}),
+      ...(credSmtpPassword ? { smtpPassword: credSmtpPassword } : {}),
+      ...(clearSmtpPassword ? { clearSmtpPassword: true } : {}),
+    })
+    if (!settings) { setError(errors[0] ?? 'Could not save the credentials.'); return }
+    setCredBusy(true)
+    try {
+      const saved = await api.saveCircleCredentials(settings)
+      setCredentials(saved)
+      setCredGoogle(saved.googleWebClientId ?? '')
+      setCredFacebookAppId(saved.facebookAppId ?? '')
+      setCredApple(saved.appleServicesId ?? '')
+      setCredSmtpHost(saved.smtpHost ?? '')
+      setCredSmtpPort(saved.smtpPort !== null ? String(saved.smtpPort) : '')
+      setCredSmtpUsername(saved.smtpUsername ?? '')
+      setCredFacebookClientToken('')
+      setCredSmtpPassword('')
+      setClearFacebookClientToken(false)
+      setClearSmtpPassword(false)
+      setNotice('Sign-in credentials saved. Public identifiers reach the wallet within ~45s; secrets are stored encrypted and are never shown back. Remember: these fields RECORD the values — Google still needs google-services.json / GoogleService-Info.plist plus a fresh build, Facebook still needs its App ID / Client Token as build env vars, and the same values must be pasted in Circle Console.')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the credentials.') }
+    setCredBusy(false)
+  }
+
   return (
     <div>
       <PageHeader
@@ -205,7 +269,7 @@ export default function Circle() {
           ARC has not launched: Circle minted ARC at genesis but has not published a contract
           address. The wallet lists ARC in the Circle wallet only when the switch below is on
           AND a valid contract address is saved here. Until then ARC does not appear at all —
-          USDC, EURC, USYC and cirBTC are the default Circle tokens. When ARC launches, paste
+          USDC, EURC and cirBTC are the default Circle tokens. When ARC launches, paste
           the official ARC contract address from the Circle / Arc docs (never a guessed address)
           and switch it on — the wallet picks it up on its next sync, within ~45s.
         </p>
@@ -303,10 +367,123 @@ export default function Circle() {
         <p className="field-hint">
           Current state: <b>{(Object.keys(authMethods) as (keyof typeof authMethods)[]).filter((k) => authMethods[k]).join(', ') || 'none'}</b>.
           Any sign-in added here needs a fresh prebuild / EAS build before it works on a
-          phone — the native setup ships in the build, not in a sync.
+          phone — the native setup ships in the build, not in a sync. Switch each Circle
+          product on or off on the <Link to="/circle-products">Circle Products page</Link>.
         </p>
         <button className="btn mint block" onClick={saveAuth} disabled={authBusy}>
           <KeyRound />{authBusy ? 'Saving…' : 'Save sign-in methods'}
+        </button>
+      </div>
+
+      <div className="card">
+        <SectionTitle icon={<KeyRound />}>Sign-in credentials — recorded here, not only in build files</SectionTitle>
+        <p className="muted">
+          The values each sign-in method needs, in one place. Public identifiers are stored
+          in admin settings; the two secrets are stored encrypted (the API Keys store) and
+          are never shown back — a saved secret shows only as “Saved”, and leaving its field
+          blank keeps it. <b>Be precise about what these fields do:</b> they RECORD the values
+          so the admin and Circle Console stay in sync. They do NOT replace the build-time
+          setup — the phone still needs the native files / env vars and a fresh build, and the
+          same values must also be pasted in Circle Console. The wallet reads the public
+          identifiers for display only; the native SDK takes no client IDs at runtime.
+        </p>
+        <label>Google Web client ID</label>
+        <input
+          value={credGoogle}
+          onChange={(e) => setCredGoogle(e.target.value)}
+          placeholder="123456789012-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+          autoComplete="off"
+        />
+        <p className="field-hint">
+          {credentials?.present.googleWebClientId ? 'Saved. ' : 'Not saved yet. '}
+          From Firebase → Project settings → Your apps → Web app. Also paste it in Circle Console →
+          Wallets → User-Controlled → Configurator → Authentication Methods → Google. The phone
+          still needs google-services.json (Android) and GoogleService-Info.plist (iOS) in
+          prebuild-sync-src plus a fresh EAS build — this field alone does not make Google sign-in work.
+        </p>
+        <label>Facebook App ID</label>
+        <input
+          value={credFacebookAppId}
+          onChange={(e) => setCredFacebookAppId(e.target.value)}
+          placeholder="1234567890123456"
+          autoComplete="off"
+        />
+        <p className="field-hint">
+          {credentials?.present.facebookAppId ? 'Saved. ' : 'Not saved yet. '}
+          From Meta for Developers → your app → Settings → Basic. Also paste it in Circle Console →
+          Authentication Methods → Facebook. The phone still needs FACEBOOK_APP_ID as a build env
+          var plus a fresh EAS build.
+        </p>
+        <label>Facebook Client Token (secret — never shown back)</label>
+        <input
+          type="password"
+          value={credFacebookClientToken}
+          onChange={(e) => setCredFacebookClientToken(e.target.value)}
+          placeholder={credentials?.present.facebookClientToken ? 'Saved — leave blank to keep it' : 'Paste the Client Token'}
+          autoComplete="off"
+        />
+        <label className="check-row">
+          <input type="checkbox" checked={clearFacebookClientToken} onChange={(e) => setClearFacebookClientToken(e.target.checked)} />
+          Remove the saved Client Token
+        </label>
+        <p className="field-hint">
+          From Meta for Developers → your app → Settings → Basic → Client Token. Also needed as the
+          FACEBOOK_CLIENT_TOKEN build env var — the phone still needs a fresh EAS build with it set.
+        </p>
+        <label>Apple Services ID</label>
+        <input
+          value={credApple}
+          onChange={(e) => setCredApple(e.target.value)}
+          placeholder="com.stelix.signin"
+          autoComplete="off"
+        />
+        <p className="field-hint">
+          {credentials?.present.appleServicesId ? 'Saved. ' : 'Not saved yet. '}
+          From developer.apple.com → Certificates, Identifiers &amp; Profiles → Identifiers → Services IDs.
+          Paste it in Circle Console → Authentication Methods → Apple. No native file needs it — the
+          app already carries the Sign in with Apple entitlement — but Console must have it.
+        </p>
+        <label>Email OTP — SMTP host</label>
+        <input
+          value={credSmtpHost}
+          onChange={(e) => setCredSmtpHost(e.target.value)}
+          placeholder="smtp.gmail.com"
+          autoComplete="off"
+        />
+        <label>Email OTP — SMTP port</label>
+        <input
+          value={credSmtpPort}
+          onChange={(e) => setCredSmtpPort(e.target.value)}
+          placeholder="587"
+          autoComplete="off"
+        />
+        <label>Email OTP — SMTP username</label>
+        <input
+          value={credSmtpUsername}
+          onChange={(e) => setCredSmtpUsername(e.target.value)}
+          placeholder="you@example.com"
+          autoComplete="off"
+        />
+        <label>Email OTP — SMTP password (secret — never shown back)</label>
+        <input
+          type="password"
+          value={credSmtpPassword}
+          onChange={(e) => setCredSmtpPassword(e.target.value)}
+          placeholder={credentials?.present.smtpPassword ? 'Saved — leave blank to keep it' : 'Paste the SMTP password'}
+          autoComplete="off"
+        />
+        <label className="check-row">
+          <input type="checkbox" checked={clearSmtpPassword} onChange={(e) => setClearSmtpPassword(e.target.checked)} />
+          Remove the saved SMTP password
+        </label>
+        <p className="field-hint">
+          {credentials?.present.smtpHost ? 'SMTP host saved. ' : 'SMTP not saved yet. '}
+          The one-time code email is sent by CIRCLE, from the SMTP provider configured in Circle Console →
+          Authentication Methods → Email OTP. The app never sends email — these fields record what was
+          configured in Console, so the setup is in one place.
+        </p>
+        <button className="btn mint block" onClick={saveCredentials} disabled={credBusy}>
+          <KeyRound />{credBusy ? 'Saving…' : 'Save sign-in credentials'}
         </button>
       </div>
 

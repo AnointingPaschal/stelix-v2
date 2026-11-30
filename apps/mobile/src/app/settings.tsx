@@ -51,15 +51,19 @@ import {
   Info,
   KeyRound,
   Lock,
+  Mail,
   Paintbrush,
   Pencil,
+  ShieldCheck,
   Timer,
   Trash2,
   X,
 } from 'lucide-react-native';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
+import { useCircleWalletOptional } from '../store/CircleWalletContext';
 import { getChainDisplayName } from '../lib/chains';
+import { CIRCLE_AUTH_METHOD_LABELS, CIRCLE_LINKED_METHOD_ORDER, type CircleAuthMethod, type CircleSocialProvider } from '../lib/circle';
 import { changePassword, clearBiometricSessionPassword, exportSecret, verifySessionPassword, wipeWallet, type WalletMeta } from '../lib/wallet';
 import { authenticateBiometrics, isBiometricsAvailable } from '../lib/biometrics';
 import {
@@ -104,6 +108,7 @@ interface NotifRow {
 
 export default function Settings() {
   const { settings, updateSettings, chain, resetState, notifications, markNotificationsRead, locks, tokens, availableChains, address, wallets, activeWalletId, removeWallet } = useApp();
+  const circle = useCircleWalletOptional();
   const insets = useSafeAreaInsets();
   // This screen is both the Settings tab (re-exported by
   // (tabs)/settings.tsx) and the /settings stack route. useSegments
@@ -156,6 +161,127 @@ export default function Settings() {
   const [pushNeedsSystem, setPushNeedsSystem] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const pushPlatform = Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'web';
+  // Sign-in methods (Circle wallet) — linking a second sign-in, in a
+  // half-screen sheet. Each method opens its OWN Circle wallet (the
+  // SDK cannot link methods to one user), so the sheet says so before
+  // the user taps. There is no Unlink: the SDK has no way to remove a
+  // method — a method is stopped by switching it off where it was set
+  // up, and it then disappears from this list.
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [signInMethod, setSignInMethod] = useState<CircleAuthMethod | null>(null);
+  const [signInEmail, setSignInEmail] = useState('');
+  const [signInCode, setSignInCode] = useState('');
+  const [signInMsg, setSignInMsg] = useState('');
+  const [signInBusy, setSignInBusy] = useState(false);
+
+  /** Which sign-in method this session is using (null before any
+   *  Circle session). Social sessions resolve to a provider; email
+   *  sessions to the code method. */
+  const currentSignInMethod: CircleAuthMethod | null = useMemo(() => {
+    if (!circle) return null;
+    if (circle.authMethod === 'pin') return 'pin';
+    if (circle.authMethod === 'email') return 'emailOtp';
+    if (circle.authMethod === 'social') {
+      const provider = circle.loginIdentity?.provider;
+      return provider === 'Google' ? 'google' : provider === 'Apple' ? 'apple' : provider === 'Facebook' ? 'facebook' : null;
+    }
+    return null;
+  }, [circle]);
+
+  /** One row per method, for the Sign-in methods section: In use /
+   *  Linked / Available / Not available. Only shown when a Circle
+   *  wallet exists on this device. */
+  const signInRows = useMemo(() => {
+    if (!circle?.activeWallet) return [];
+    return CIRCLE_LINKED_METHOD_ORDER.map((method) => {
+      const linked = circle.linkedMethods.find((m) => m.method === method);
+      const enabled = circle.visibleAuthMethods.includes(method);
+      const inUse = currentSignInMethod === method;
+      return {
+        method,
+        label: CIRCLE_AUTH_METHOD_LABELS[method],
+        status: inUse
+          ? 'In use'
+          : linked
+            ? `Linked · ${linked.label}`
+            : enabled
+              ? 'Available'
+              : 'Not available',
+        canLink: enabled && !inUse,
+      };
+    });
+  }, [circle, currentSignInMethod]);
+
+  function openSignIn(method: CircleAuthMethod) {
+    setSignInMethod(method);
+    setSignInEmail('');
+    setSignInCode('');
+    setSignInMsg('');
+    setSignInOpen(true);
+  }
+
+  function closeSignIn() {
+    setSignInOpen(false);
+    setSignInMethod(null);
+    setSignInMsg('');
+    setSignInCode('');
+    if (circle) circle.loginWithEmailCancel();
+  }
+
+  async function onLinkPin() {
+    if (!circle) return;
+    setSignInBusy(true);
+    setSignInMsg('');
+    try {
+      await circle.signInWithPin();
+      closeSignIn();
+    } catch (e) {
+      setSignInMsg(e instanceof Error ? e.message : 'Could not sign in with PIN. Try again.');
+    } finally {
+      setSignInBusy(false);
+    }
+  }
+
+  async function onLinkSocial(provider: CircleSocialProvider) {
+    if (!circle) return;
+    setSignInBusy(true);
+    setSignInMsg('');
+    try {
+      await circle.loginWithSocial(provider);
+      closeSignIn();
+    } catch (e) {
+      setSignInMsg(e instanceof Error ? e.message : 'Sign-in did not work. Try again.');
+    } finally {
+      setSignInBusy(false);
+    }
+  }
+
+  async function onLinkEmailStart() {
+    if (!circle) return;
+    setSignInBusy(true);
+    setSignInMsg('');
+    try {
+      await circle.loginWithEmailStart(signInEmail);
+    } catch (e) {
+      setSignInMsg(e instanceof Error ? e.message : 'Could not send the code. Try again.');
+    } finally {
+      setSignInBusy(false);
+    }
+  }
+
+  async function onLinkEmailVerify() {
+    if (!circle) return;
+    setSignInBusy(true);
+    setSignInMsg('');
+    try {
+      await circle.loginWithEmailVerify(signInCode);
+      closeSignIn();
+    } catch (e) {
+      setSignInMsg(e instanceof Error ? e.message : 'That code did not work. Try again.');
+    } finally {
+      setSignInBusy(false);
+    }
+  }
 
   async function onPushToggle(v: boolean) {
     if (pushBusy) return;
@@ -526,6 +652,44 @@ export default function Settings() {
           <Row icon={<Globe size={18} color={COLORS.text} />} title="Active Network" sub={getChainDisplayName(chain, availableChains)} onPress={() => setNetOpen(true)} />
         </Card>
 
+        {/* Sign-in methods (Circle wallet) — only when a Circle wallet
+            exists on this device. Each method opens its OWN wallet, so
+            linking a second one is the backup: if one sign-in stops
+            working, sign in with another linked one. There is no
+            Unlink in the app — a method is stopped where it was set
+            up, and it then disappears from this list. */}
+        {circle?.activeWallet && signInRows.length > 0 ? (
+          <>
+            <Text style={styles.section}>SIGN-IN METHODS</Text>
+            <Card style={styles.group}>
+              {signInRows.map((row, i) => (
+                <View key={row.method}>
+                  {i > 0 ? <Divider /> : null}
+                  <Row
+                    icon={
+                      row.method === 'pin' ? (
+                        <KeyRound size={18} color={COLORS.text} />
+                      ) : row.method === 'google' ? (
+                        <Globe size={18} color={COLORS.text} />
+                      ) : row.method === 'emailOtp' ? (
+                        <Mail size={18} color={COLORS.text} />
+                      ) : (
+                        <ShieldCheck size={18} color={COLORS.text} />
+                      )
+                    }
+                    title={row.label}
+                    sub={row.status}
+                    onPress={row.canLink ? () => openSignIn(row.method) : undefined}
+                  />
+                </View>
+              ))}
+              <Text style={styles.pushHint}>
+                Each sign-in opens its own Circle wallet. If one sign-in stops working, sign in with another linked one — your wallets stay safe either way. A sign-in can only be removed where it was set up; it cannot be removed from inside the app.
+              </Text>
+            </Card>
+          </>
+        ) : null}
+
         <Text style={styles.section}>APP PREFERENCES</Text>
         <Card style={styles.group}>
           <Row
@@ -586,6 +750,78 @@ export default function Settings() {
         <RiskNote />
 
         <NetworkSheet visible={netOpen} onClose={() => setNetOpen(false)} />
+
+        <BottomSheet visible={signInOpen} onClose={closeSignIn} title="Link a sign-in">
+          {signInMethod && circle ? (
+            <View>
+              <Text style={styles.formHint}>
+                Each sign-in opens its own Circle wallet. Signing in with {CIRCLE_AUTH_METHOD_LABELS[signInMethod]} opens the wallet for that {signInMethod === 'pin' ? 'PIN' : 'account'} — your current wallet stays safe, and signing in with {currentSignInMethod ? CIRCLE_AUTH_METHOD_LABELS[currentSignInMethod] : 'your other sign-in'} opens it again.
+              </Text>
+              {signInMethod === 'pin' ? (
+                <View style={styles.formBtn}>
+                  <Btn label={signInBusy ? 'Working…' : 'Sign in with PIN'} onPress={() => void onLinkPin()} disabled={signInBusy} loading={signInBusy} />
+                </View>
+              ) : signInMethod === 'emailOtp' ? (
+                <View>
+                  {circle.emailLogin ? (
+                    <View>
+                      <Text style={styles.formHint}>A code was sent to {circle.emailLogin.email}.</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        value={signInCode}
+                        onChangeText={setSignInCode}
+                        placeholder="6-digit code"
+                        keyboardType="number-pad"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        maxLength={6}
+                      />
+                      <View style={styles.formBtn}>
+                        <Btn label={signInBusy ? 'Working…' : 'Verify code'} onPress={() => void onLinkEmailVerify()} disabled={signInBusy || signInCode.length !== 6} loading={signInBusy} />
+                      </View>
+                      <View style={styles.formBtn}>
+                        <Btn
+                          label="Use a different email"
+                          variant="ghost"
+                          onPress={() => {
+                            circle.loginWithEmailCancel();
+                            setSignInCode('');
+                          }}
+                          disabled={signInBusy}
+                        />
+                      </View>
+                    </View>
+                  ) : (
+                    <View>
+                      <TextInput
+                        style={styles.formInput}
+                        value={signInEmail}
+                        onChangeText={setSignInEmail}
+                        placeholder="you@example.com"
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <View style={styles.formBtn}>
+                        <Btn label={signInBusy ? 'Working…' : 'Send code'} onPress={() => void onLinkEmailStart()} disabled={signInBusy || !signInEmail} loading={signInBusy} />
+                      </View>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <View style={styles.formBtn}>
+                  <Btn
+                    label={signInBusy ? 'Working…' : `Continue with ${CIRCLE_AUTH_METHOD_LABELS[signInMethod]}`}
+                    onPress={() => void onLinkSocial(signInMethod === 'google' ? 'Google' : signInMethod === 'apple' ? 'Apple' : 'Facebook')}
+                    disabled={signInBusy}
+                    loading={signInBusy}
+                  />
+                </View>
+              )}
+              {signInMsg ? <Text style={styles.formErr}>{signInMsg}</Text> : null}
+            </View>
+          ) : null}
+        </BottomSheet>
 
         <OptionSheet
           visible={autoLockOpen}

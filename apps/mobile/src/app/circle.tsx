@@ -22,10 +22,10 @@ import { getChain, getChainDisplayName } from '../lib/chains';
 import { trustWalletNativeLogoUrl } from '../lib/tokenLogos';
 import { fetchBalances, type TokenBalance } from '../lib/balances';
 import { isValidEvmAddress } from '../lib/wallet';
-import { fmtNum, fmtUsd } from '../lib/format';
+import { fmtDateTime, fmtNum, fmtUsd } from '../lib/format';
 import { CIRCLE_AUTH_METHOD_LABELS, type CircleSocialProvider } from '../lib/circle';
 import { isCircleUsycYieldVisible, USYC_YIELD_UNAVAILABLE_BODY, USYC_YIELD_UNAVAILABLE_TITLE } from '../lib/circleTokens';
-import { GATEWAY_CHAINS } from '../lib/gateway';
+import { GATEWAY_CHAINS, GATEWAY_WITHDRAWAL_DELAY_MS } from '../lib/gateway';
 import { Btn, Card, EmptyState, RiskNote, ScreenHeader, Skeleton, centeredContent } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 
@@ -44,6 +44,11 @@ export default function CircleWalletScreen() {
   // switch is on, and its content is the honest unavailable state
   // (no yield figures, no buy / redeem — see lib/circleTokens.ts).
   const usycYieldGate = app?.circleUsycYield ?? circle.circleUsycYield;
+  // Circle product switches — same live-polled admin sync (Admin →
+  // Circle Products). A switched-off product hides its section
+  // within one poll (~45s); the provider's copy is the fallback
+  // before the first sync lands.
+  const products = app?.circleProducts ?? circle.circleProducts;
   // Full default token list (USDC native row + EURC / cirBTC,
   // plus ARC when the gate allows it) — balances read live from the
   // Arc RPC via the shared list (lib/circleTokens.ts), never stored.
@@ -61,6 +66,11 @@ export default function CircleWalletScreen() {
   const [gwError, setGwError] = useState('');
   const [gwDone, setGwDone] = useState('');
   const [gwNote, setGwNote] = useState('');
+  // Gateway withdrawal (7-day flow): amount input + local result
+  // lines. The in-progress record lives in the provider.
+  const [gwWithdrawAmount, setGwWithdrawAmount] = useState('');
+  const [gwWithdrawError, setGwWithdrawError] = useState('');
+  const [gwWithdrawDone, setGwWithdrawDone] = useState('');
   // Social / email sign-in (only the methods the admin switched on
   // are offered — see circle.visibleAuthMethods). PIN stays the
   // default method and is shown above this section.
@@ -79,7 +89,7 @@ export default function CircleWalletScreen() {
     setLoadingBalance(true);
     setBalanceError(null);
     try {
-      const res = await fetchBalances('arc-mainnet', address, [], undefined, arcGate);
+      const res = await fetchBalances('arc-mainnet', address, [], undefined, arcGate, products);
       setTokens(res.tokens);
       // Arc's native gas asset IS USDC (6 decimals) — the native row.
       const native = res.tokens.find((t) => t.address === '') ?? res.tokens.find((t) => t.symbol === 'USDC') ?? null;
@@ -91,7 +101,7 @@ export default function CircleWalletScreen() {
     } finally {
       setLoadingBalance(false);
     }
-  }, [address, arcGate]);
+  }, [address, arcGate, products]);
 
   useEffect(() => {
     // No address = no Circle wallet: the balance card is hidden in
@@ -105,6 +115,7 @@ export default function CircleWalletScreen() {
   useEffect(() => {
     if (!address) return;
     void circle.refreshUnifiedBalance();
+    void circle.refreshGatewayWithdrawal();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [address]);
 
@@ -200,6 +211,40 @@ export default function CircleWalletScreen() {
       setGwDepositAmount('');
     } catch (e) {
       setGwError(e instanceof Error ? e.message : 'Could not add to your balance. Nothing was moved.');
+    }
+  }
+
+  async function handleStartWithdrawal() {
+    setGwWithdrawError('');
+    setGwWithdrawDone('');
+    const amt = parseFloat(gwWithdrawAmount);
+    if (!(amt > 0)) {
+      setGwWithdrawError('Enter an amount greater than 0.');
+      return;
+    }
+    const available = circle.unifiedBalance ? parseFloat(circle.unifiedBalance.available) : 0;
+    if (amt > available) {
+      setGwWithdrawError(`You have ${fmtNum(available)} USDC available to use — add more to your balance first.`);
+      return;
+    }
+    try {
+      await circle.initiateGatewayWithdrawal(amt);
+      setGwWithdrawDone(`Withdrawal started — ${fmtNum(amt)} USDC will be ready to collect in about 7 days.`);
+      setGwWithdrawAmount('');
+    } catch (e) {
+      setGwWithdrawError(e instanceof Error ? e.message : 'Could not start the withdrawal. Nothing was moved.');
+    }
+  }
+
+  async function handleCollectWithdrawal() {
+    setGwWithdrawError('');
+    setGwWithdrawDone('');
+    try {
+      await circle.completeGatewayWithdrawal();
+      setGwWithdrawDone('Collected — the USDC is back in your Circle wallet on Arc.');
+      await refreshBalance();
+    } catch (e) {
+      setGwWithdrawError(e instanceof Error ? e.message : 'Could not collect the withdrawal. Nothing was moved.');
     }
   }
 
@@ -478,6 +523,8 @@ export default function CircleWalletScreen() {
             />
           </Card>
 
+          {products.gateway ? (
+          <>
           <Card>
             <Text style={styles.cardTitle}>One balance, every chain</Text>
             <Text style={styles.cardBody}>
@@ -520,6 +567,70 @@ export default function CircleWalletScreen() {
             <Text style={styles.hint}>
               Taking dollars out of your balance back to a wallet takes up to 7 days.
             </Text>
+            {/* Withdrawal (Task 2a) — the 7-day trustless path out of
+                the unified balance. Starting it moves the amount out
+                of the available balance at once; collecting it only
+                becomes possible after the delay. Never instant. */}
+            <Text style={styles.label}>TAKE DOLLARS OUT</Text>
+            {circle.gatewayWithdrawal ? (
+              <View>
+                <Text style={styles.body}>
+                  Withdrawing {fmtNum(parseFloat(circle.gatewayWithdrawal.amountUsdc))} USDC.
+                  {circle.gatewayWithdrawal.status === 'ready'
+                    ? ' Ready to collect now.'
+                    : ` Ready about ${fmtDateTime(circle.gatewayWithdrawal.initiatedAt + GATEWAY_WITHDRAWAL_DELAY_MS)}.`}
+                </Text>
+                {circle.gatewayWithdrawal.status === 'ready' ? (
+                  <View>
+                    <View style={styles.gap} />
+                    <Btn
+                      label={circle.busy ? 'Waiting for approval…' : 'Collect to your wallet'}
+                      onPress={handleCollectWithdrawal}
+                      disabled={circle.busy}
+                      loading={circle.busy}
+                    />
+                  </View>
+                ) : (
+                  <View>
+                    <View style={styles.gap} />
+                    <Btn
+                      label="Check status"
+                      variant="ghost"
+                      onPress={() => void circle.refreshGatewayWithdrawal()}
+                      disabled={circle.gatewayWithdrawalLoading}
+                    />
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View>
+                <TextInput
+                  style={styles.input}
+                  value={gwWithdrawAmount}
+                  onChangeText={setGwWithdrawAmount}
+                  placeholder="0.00"
+                  placeholderTextColor={COLORS.textMuted}
+                  keyboardType="decimal-pad"
+                />
+                {circle.unifiedBalance ? (
+                  <Text style={styles.hint}>Available to use: {fmtNum(parseFloat(circle.unifiedBalance.available))} USDC</Text>
+                ) : null}
+                <Text style={styles.hint}>
+                  The amount leaves your available balance straight away and can be collected about 7 days later.
+                  Starting a second withdrawal while one is in progress would restart the wait, so only one runs at a time.
+                </Text>
+                <View style={styles.gap} />
+                <Btn
+                  label={circle.busy ? 'Waiting for approval…' : 'Start withdrawal'}
+                  variant="ghost"
+                  onPress={handleStartWithdrawal}
+                  disabled={circle.busy || !gwWithdrawAmount}
+                  loading={circle.busy}
+                />
+              </View>
+            )}
+            {gwWithdrawError ? <Text style={styles.warn}>{gwWithdrawError}</Text> : null}
+            {gwWithdrawDone ? <Text style={styles.ok}>{gwWithdrawDone}</Text> : null}
           </Card>
 
           <Card>
@@ -565,6 +676,8 @@ export default function CircleWalletScreen() {
               loading={circle.busy}
             />
           </Card>
+          </>
+          ) : null}
 
           {/* USYC yield (Item 5) — visible ONLY when the admin switch
               is on. The content is the honest unavailable state: USYC

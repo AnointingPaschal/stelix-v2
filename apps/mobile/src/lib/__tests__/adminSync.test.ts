@@ -125,6 +125,30 @@ describe('parseAdminSync', () => {
     expect(parseAdminSync(syncBody({ networkMode: 'bogus' }))?.networkMode).toBeNull();
   });
 
+  it('parses the Circle Products switches from /api/sync (nested object, flat fallback, defaults)', () => {
+    // Absent entirely: the new four + social login ON, USYC yield + ARC OFF.
+    const absent = parseAdminSync(syncBody());
+    expect(absent?.circleProducts).toEqual({
+      gateway: true,
+      bridge: true,
+      eurc: true,
+      cirbtc: true,
+      usycYield: false,
+      arc: false,
+      socialLogin: true,
+    });
+    const nested = parseAdminSync(syncBody({ circleProducts: { gateway: false, eurc: false } }));
+    expect(nested?.circleProducts.gateway).toBe(false);
+    expect(nested?.circleProducts.eurc).toBe(false);
+    expect(nested?.circleProducts.bridge).toBe(true);
+    const flat = parseAdminSync(syncBody({ circleProductsGateway: false, circleProductsBridge: false }));
+    expect(flat?.circleProducts.gateway).toBe(false);
+    expect(flat?.circleProducts.bridge).toBe(false);
+    const gates = parseAdminSync(syncBody({ circleUsycYieldEnabled: true, circleArcEnabled: true }));
+    expect(gates?.circleProducts.usycYield).toBe(true);
+    expect(gates?.circleProducts.arc).toBe(true);
+  });
+
   it('maps a registry token logo_url to logoUrl (null when the row has none)', () => {
     const withLogo = parseAdminSync(syncBody({
       tokens: [

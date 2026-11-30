@@ -30,6 +30,7 @@
 import { ethers } from 'ethers';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, type ChainConfig } from './chains';
 import { CIRCLE_ARC_GATE_OFF, resolveCircleDefaultTokens, type CircleArcGate } from './circleTokens';
+import type { CircleProducts } from './circleProducts';
 import { fetchDexScreenerToken, fetchMajorPrices } from './prices';
 import { fetchSolanaBalances } from './solana';
 import { getExplorerApiKeyAsync } from './history';
@@ -1064,6 +1065,7 @@ export async function fetchBalances(
   importedTokens?: ImportedToken[],
   registryTokens?: RegistryTokenInput[],
   circleArc?: CircleArcGate,
+  circleProducts?: CircleProducts | null,
 ): Promise<BalancesResult> {
   const chain = getChain(chainId);
   const startedAt = Date.now();
@@ -1176,6 +1178,8 @@ export async function fetchBalances(
           [...imported, ...stables],
           registryTokens ?? [],
           circleArc ?? CIRCLE_ARC_GATE_OFF,
+          {},
+          circleProducts ?? null,
         )
       : [];
   const withStables = [...imported, ...stables, ...circleTokens];

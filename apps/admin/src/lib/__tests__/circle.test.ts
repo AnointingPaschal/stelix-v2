@@ -205,6 +205,21 @@ describe('Circle validation (Arc only, SCA for new wallets)', () => {
     expect(isAllowedCircleExecuteContract({ contractAddress: '', abiFunctionSignature: 'deposit(address,uint256)' }, [])).toBe(false)
   })
 
+  it('executeContract allowlist: Gateway withdrawal — initiateWithdrawal + withdraw, Arc USDC only (Task 2a)', () => {
+    const usdc = '0x3600000000000000000000000000000000000000'
+    const other = '0x7777777777777777777777777777777777777777'
+    for (const gw of [CIRCLE_GATEWAY_WALLET_MAINNET, CIRCLE_GATEWAY_WALLET_TESTNET]) {
+      expect(isAllowedCircleExecuteContract({ contractAddress: gw, abiFunctionSignature: 'initiateWithdrawal(address,uint256)', abiParameters: [usdc, '5000000'] }, [])).toBe(true)
+      expect(isAllowedCircleExecuteContract({ contractAddress: gw, abiFunctionSignature: 'withdraw(address)', abiParameters: [usdc] }, [])).toBe(true)
+      // Any other token is refused — the withdrawal may only ever move Arc USDC.
+      expect(isAllowedCircleExecuteContract({ contractAddress: gw, abiFunctionSignature: 'initiateWithdrawal(address,uint256)', abiParameters: [other, '5000000'] }, [])).toBe(false)
+      expect(isAllowedCircleExecuteContract({ contractAddress: gw, abiFunctionSignature: 'withdraw(address)', abiParameters: [other] }, [])).toBe(false)
+      // Wrong contract, wrong function shape.
+      expect(isAllowedCircleExecuteContract({ contractAddress: other, abiFunctionSignature: 'initiateWithdrawal(address,uint256)', abiParameters: [usdc, '5000000'] }, [])).toBe(false)
+      expect(isAllowedCircleExecuteContract({ contractAddress: gw, abiFunctionSignature: 'withdraw(address,uint256)', abiParameters: [usdc, '5000000'] }, [])).toBe(false)
+    }
+  })
+
   it('masks the App ID and validates its UUID shape', () => {
     expect(maskAppId(null)).toBeNull()
     expect(maskAppId('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBe('aaaaaaaa…')
