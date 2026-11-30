@@ -10,26 +10,20 @@ import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
-import { useCircleWalletOptional } from '../store/CircleWalletContext';
-import { isCircleWalletKind } from '../lib/activeWalletKind';
-import { getChain, getChainDisplayName } from '../lib/chains';
+import { getChainDisplayName } from '../lib/chains';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
 import { TokenLogo } from '../components/TokenLogo';
 
 export default function Receive() {
-  const { chain, chainAddress, availableChains, activeWalletKind } = useApp();
-  const circle = useCircleWalletOptional();
+  const { chain, chainAddress, availableChains } = useApp();
   const insets = useSafeAreaInsets();
 
   const [copied, setCopied] = useState(false);
 
-  // Circle wallet active: the address shown is the Circle wallet's
-  // Arc address, and the chain is fixed to Arc — strictly Arc, no
-  // picker. Otherwise the active chain's custodial address.
-  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
-  const displayChain = isCircle ? getChain('arc-mainnet') : chain;
-  const displayAddress = isCircle ? circle?.activeWallet?.address ?? '' : chainAddress;
+  // The active chain's custodial address.
+  const displayChain = chain;
+  const displayAddress = chainAddress;
 
   async function copy() {
     if (!displayAddress) return;

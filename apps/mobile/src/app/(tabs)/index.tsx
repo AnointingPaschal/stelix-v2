@@ -23,9 +23,6 @@ import {
 } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
-import { useCircleWalletOptional } from '../../store/CircleWalletContext';
-import { isCircleWalletKind } from '../../lib/activeWalletKind';
-import CircleHome from '../../components/CircleHome';
 import { promptForPushPermissionOnce } from '../../lib/pushNotifications';
 import { fmtNum, fmtPct, fmtPrice, fmtUsd, shortAddress } from '../../lib/format';
 import { loadWatchlist, resolveWatchlistEntries, type WatchlistEntry } from '../../lib/watchlist';
@@ -47,23 +44,7 @@ import { TokenLogo } from '../../components/TokenLogo';
 import { AppHeader } from '../../components/AppShell';
 
 export default function Home() {
-  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances, settings, activeWalletKind } = useApp();
-  const circle = useCircleWalletOptional();
-  /** While the kind is 'circle' but the Circle provider has not
-   *  finished loading the persisted wallet list yet, the wallet is
-   *  unknown — hold a blank instead of the custodial Home, or the
-   *  custodial wallet (address, Swap / Discipline) flashes for a
-   *  moment before the Circle wallet settles in. The kind itself is
-   *  already hydrated (the splash covers that), so only the wallet
-   *  list can still be unknown here — and it loads first in the
-   *  provider, on a local-storage read, so the blank is brief. A
-   *  'circle' kind whose list loads with no wallet falls through to
-   *  the custodial Home below, never a blank forever. */
-  const circleWalletsLoading =
-    isCircleWalletKind(activeWalletKind) && circle != null && !circle.walletsLoaded;
-  /** The Circle wallet is the active wallet only when the kind says
-   *  so AND a Circle wallet actually exists on this device. */
-  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
+  const { chain, tokens, locks, refreshAll, announcements, maintenance, signingBlocked, dismissAnnouncement, address: walletAddress, refreshBalances, settings } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -189,14 +170,6 @@ export default function Home() {
   }
 
   const bal = (v: number) => (hidden ? '••••••' : fmtUsd(v));
-
-  // Hold a blank while the Circle wallet list is still loading (see
-  // above) — never the wrong wallet.
-  if (circleWalletsLoading) return <View style={styles.root} />;
-  // The Circle wallet gets its own Home (same shell, Circle
-  // products only — see components/CircleHome.tsx). The custodial
-  // Home below is untouched.
-  if (isCircle) return <CircleHome />;
 
   return (
     <ScrollView

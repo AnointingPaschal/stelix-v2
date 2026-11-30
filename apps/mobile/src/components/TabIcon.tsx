@@ -7,16 +7,35 @@
  *  Lucide (lucide-react-native), one family across the whole app.
  *  The pill is deliberately compact (24px glyph, 4px vertical
  *  padding = 32px tall) so it fits the icon slot with clearance
- *  and never touches the label below it. */
-import { StyleSheet, View } from 'react-native';
+ *  and never touches the label below it.
+ *
+ *  The active pill eases in with a short spring (scale 0.92 → 1)
+ *  when a tab becomes active, so the switch glides instead of
+ *  snapping — the same animation on both bars, since both render
+ *  this component. The active pill also carries a subtle mint glow
+ *  (mint shadow, low opacity) under the navy — the one place mint
+ *  is allowed near the menu. */
+import { useEffect, useState } from 'react';
+import { Animated, StyleSheet } from 'react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { COLORS } from '../theme';
 
 export function TabIcon({ icon: Icon, active }: { icon: LucideIcon; active: boolean }) {
+  // One Animated.Value for the life of this tab icon (useState
+  // initializer, never a ref read during render).
+  const [scale] = useState(() => new Animated.Value(active ? 1 : 0.92));
+  useEffect(() => {
+    Animated.spring(scale, {
+      toValue: active ? 1 : 0.92,
+      friction: 20,
+      tension: 300,
+      useNativeDriver: true,
+    }).start();
+  }, [active, scale]);
   return (
-    <View style={[styles.pill, active && styles.pillActive]}>
+    <Animated.View style={[styles.pill, active && styles.pillActive, { transform: [{ scale }] }]}>
       <Icon size={24} strokeWidth={active ? 2.4 : 2.0} color={active ? COLORS.textOnNavy : COLORS.textMuted} />
-    </View>
+    </Animated.View>
   );
 }
 
@@ -28,5 +47,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 4,
   },
-  pillActive: { backgroundColor: COLORS.navy },
+  pillActive: {
+    backgroundColor: COLORS.navy,
+    elevation: 4,
+    shadowColor: COLORS.mint,
+    shadowOffset: { height: 2, width: 0 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+  },
 });

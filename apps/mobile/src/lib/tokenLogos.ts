@@ -454,8 +454,8 @@ export async function resolveTokenLogo(
 
   // --- Native asset: the TOKEN's own logo, never the chain logo.
   // Trust Wallet's info/logo.png is the NETWORK logo (Arc's navy "A"),
-  // but on Arc the native asset IS USDC — the USDC row, the portfolio
-  // chip and the Circle row must show the USDC "$", not the chain "A".
+  // but on Arc the native asset IS USDC — the USDC row and the
+  // portfolio chip must show the USDC "$", not the chain "A".
   // CoinGecko's native-coin image is the token logo (USDC "$", ETH
   // diamond, BNB coin). Chain badges use trustWalletNativeLogoUrl
   // directly at the call site (AppShell pill, chain picker, Network

@@ -434,7 +434,7 @@ describe('fetchHistory merges the local ledger (Phase B integration)', () => {
     expect(res.notice).toMatch(/could not be loaded/i);
   });
 
-  it('a local record from ANOTHER wallet on the same chain still shows (Circle wallet)', async () => {
+  it('a local record from ANOTHER wallet on the same chain still shows (another wallet)', async () => {
     await recordLocalTx(
       newLocalTx({ hash: '0xother-wallet', amount: '3', status: 'confirmed', timestamp: NOW_B, wallet: OTHER.toLowerCase() }),
     );

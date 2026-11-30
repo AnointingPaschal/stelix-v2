@@ -77,8 +77,8 @@ export function shouldShowUpdate(
 
 /** Running app version from expo-constants (dynamic import — the native
  *  module must never be statically imported into a Jest / web-safe
- *  module; see lib/circle.ts). Falls back to the package version when
- *  the module cannot be read. Cached per launch. Never throws. */
+ *  module). Falls back to the package version when the module cannot
+ *  be read. Cached per launch. Never throws. */
 let runningVersionCache: string | undefined;
 export async function getRunningVersion(): Promise<string> {
   if (runningVersionCache !== undefined) return runningVersionCache;

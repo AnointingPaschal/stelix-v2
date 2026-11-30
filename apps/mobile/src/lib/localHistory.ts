@@ -201,11 +201,11 @@ export async function listLocalTxs(wallet: string, chain: string): Promise<Local
 
 /**
  * Every local record on one chain, across ALL wallets held in this
- * app (self-custody + Circle), newest first, deduped by hash.
- * History is per-chain, not per-wallet: a send from the Circle wallet
- * on Arc was recorded under the Circle address, and querying only the
- * self-custody address hid it from History entirely. All scopes here
- * belong to this device's own wallets, so merging them is correct.
+ * app, newest first, deduped by hash. History is per-chain, not
+ * per-wallet: a send from another wallet on this device was recorded
+ * under that wallet's address, and querying only the active address
+ * hid it from History entirely. All scopes here belong to this
+ * device's own wallets, so merging them is correct.
  */
 export async function listLocalTxsForChain(chain: string): Promise<LocalTxRecord[]> {
   const scopes = await readScopeIndex();

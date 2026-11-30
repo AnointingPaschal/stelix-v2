@@ -56,7 +56,6 @@ import { fmtNum, fmtPrice } from '../lib/format';
 import { Btn, BottomSheet, Card, SectionTitle } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 import { BottomNav } from '../components/AppShell';
-import { CustodialOnly } from '../components/CustodialOnly';
 import {
   SignTransactionModal,
   type SignTxRequest,
@@ -679,13 +678,7 @@ const styles = StyleSheet.create({
   warnTitle: { color: '#92400E', fontSize: 13, fontWeight: '800' },
 });
 
-/** Custodial-only screen: while the Circle wallet is the
- *  active wallet this redirects to the Circle Home instead of
- *  signing with the custodial key (see CustodialOnly). */
+/** Signs with the custodial key. */
 export default function AddLiquidity() {
-  return (
-    <CustodialOnly>
-      <AddLiquidityScreen />
-    </CustodialOnly>
-  );
+  return <AddLiquidityScreen />;
 }

@@ -26,7 +26,7 @@ import { useApp } from '../store/AppContext';
 type Method = 'seed' | 'key';
 
 export default function ImportWallet() {
-  const { setOnboarded, setUnlocked, refreshWallets, setActiveWalletKind } = useApp();
+  const { setOnboarded, setUnlocked, refreshWallets } = useApp();
   const insets = useSafeAreaInsets();
 
   const [method, setMethod] = useState<Method>('seed');
@@ -121,10 +121,6 @@ export default function ImportWallet() {
         // it throws `Import timed out at <step>` into this catch.
       });
       await refreshWallets();
-      // The imported wallet becomes the active one: it is custodial,
-      // so the active kind is custodial even if the Circle wallet was
-      // active before.
-      setActiveWalletKind('custodial');
       setOnboarded(true);
       setUnlocked(true);
       router.replace('/(tabs)');

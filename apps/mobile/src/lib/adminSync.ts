@@ -43,8 +43,7 @@
  */
 import { getAdminApiBase, mergeAdminChains, type AdminChainRow } from './adminChains';
 import { VAULT_DEFAULTS, isChainUsable, type ChainConfig } from './chains';
-import { parseCircleArcGate, parseCircleUsycYieldGate, type CircleArcGate, type CircleUsycYieldGate } from './circleTokens';
-import { parseCircleProducts, type CircleProducts } from './circleProducts';
+import { parseArcGate, type ArcGate } from './arcDefaultTokens';
 import { kvGet, kvSet } from './storage';
 import type { AppUpdate } from './appUpdate';
 
@@ -179,28 +178,12 @@ export interface AdminSyncData {
    *  published — the wallet shows it as an update prompt when it is
    *  newer than the running version (see lib/appUpdate.ts). */
   appUpdate: AppUpdate | null;
-  /** ARC gate for the Circle wallet (admin-controlled, default OFF):
-   *  ARC is listed in the Circle wallet's default tokens only when
-   *  enabled AND a valid contract address is configured (see
-   *  lib/circleTokens.ts). Served as circleArcEnabled /
-   *  circleArcAddress; a payload from before the admin shipped it
-   *  parses as OFF. */
-  circleArc: CircleArcGate;
-  /** USYC yield gate for the Circle wallet (admin-controlled, default
-   *  OFF — see lib/circleTokens.ts). The yield section appears only
-   *  when enabled; its content is the honest unavailable state (no
-   *  yield figures, no subscribe / redeem flow). Served as
-   *  circleUsycYieldEnabled; a payload from before the admin shipped
-   *  it parses as OFF. */
-  circleUsycYield: CircleUsycYieldGate;
-  /** Circle product switches (Admin → Circle Products, served as the
-   *  nested `circleProducts` object — see lib/circleProducts.ts).
-   *  A switched-off product is hidden / disabled in the app within
-   *  one poll (~45s). Always present after parsing — a payload from
-   *  before the admin shipped them parses as all-on (except USYC
-   *  yield and ARC, which keep their OFF defaults), so an older
-   *  payload never blanks the Circle screen. */
-  circleProducts: CircleProducts;
+  /** ARC gate (admin-controlled, default OFF): ARC is listed in the
+   *  custodial Arc assets view only when enabled AND a valid contract
+   *  address is configured (see lib/arcDefaultTokens.ts). Served as
+   *  circleArcEnabled / circleArcAddress; a payload from before the
+   *  admin shipped it parses as OFF. */
+  arcGate: ArcGate;
 }
 
 /** Which History sources render. 'local' = the on-device ledger
@@ -468,18 +451,9 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
     history: parseHistorySettings(body),
     rpcNodes: parseRpcNodes(body),
     appUpdate: parseAppUpdate(body.appUpdate),
-    // ARC gate (Circle tokens): missing fields parse as OFF, so a
-    // payload from before the admin shipped the control never lists ARC.
-    circleArc: parseCircleArcGate(body),
-    // USYC yield gate (Circle wallet): missing fields parse as OFF,
-    // so a payload from before the admin shipped the control never
-    // shows the yield section.
-    circleUsycYield: parseCircleUsycYieldGate(body),
-    // Circle product switches (Circle Products page): missing fields
-    // parse as all-on (USYC yield / ARC keep their OFF defaults), so
-    // a payload from before the admin shipped them never hides a
-    // product the user already has.
-    circleProducts: parseCircleProducts(body),
+    // ARC gate: missing fields parse as OFF, so a payload from
+    // before the admin shipped the control never lists ARC.
+    arcGate: parseArcGate(body),
   };
 }
 

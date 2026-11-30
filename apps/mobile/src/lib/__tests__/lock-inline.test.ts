@@ -51,26 +51,22 @@ describe('lock flow is inline on the token detail screen', () => {
   });
 });
 
-describe('Circle wallet: lock UI hides when the Circle lock path is unavailable', () => {
-  it('the token detail screen gates the Create Discipline card on the Circle availability predicate', () => {
+describe('lock UI is custodial-only: the card and actions always render', () => {
+  it('the token detail screen has no Circle lock gating — the Create Discipline card always renders', () => {
     const t = read('app/token/[symbol].tsx');
-    expect(t).toContain("import { isCircleLockAvailable } from '../../lib/circleVault';");
-    expect(t).toMatch(
-      /const circleLockUnavailable =\s*useCircleLock && !isCircleLockAvailable\(activeChain\.id, activeChain\.vaultContract\)/,
-    );
-    expect(t).toContain('{!showLockEntry ? null : (');
-    // The gate is the shared predicate: the card shows unless the
-    // Circle path is unavailable — and, while the Circle wallet is
-    // active, only when the Circle path itself applies, so the
-    // custodial lock can never run for it.
-    expect(t).toMatch(/const showLockEntry = !circleLockUnavailable && \(!isCircleWallet \|\| useCircleLock\)/);
+    expect(t).not.toContain('isCircleLockAvailable');
+    expect(t).not.toContain('circleVault');
+    expect(t).not.toContain('showLockEntry');
+    expect(t).not.toContain('useCircleLock');
+    expect(t).not.toContain('isCircleWallet');
     expect(t).toContain('Create Discipline');
+    expect(t).toContain('<Card dark style={styles.disciplineCard}>');
   });
 
-  it('the floating Lock action hides with the card, but View Lock for an existing lock stays', () => {
+  it('the floating Lock action always renders, and View Lock for an existing lock stays', () => {
     const t = read('app/token/[symbol].tsx');
-    expect(t).toMatch(/\{activeLock \|\| showLockEntry \? \(/);
     expect(t).toContain("label={activeLock ? 'View Lock' : 'Lock'}");
+    expect(t).not.toMatch(/\{activeLock \|\| showLockEntry \? \(/);
   });
 
   it('the custodial lock flow is untouched: the card and its not-deployed note still render for it', () => {

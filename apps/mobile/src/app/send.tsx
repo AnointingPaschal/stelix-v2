@@ -22,7 +22,6 @@ import { displaySavedAddress, loadAddressBook, type SavedAddress } from '../lib/
 import { estimateSendFee, sendToken, type SendEstimate, type SendResult } from '../lib/send';
 import { BottomSheet, Btn, OptionSheet, ScreenHeader, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
-import { CustodialOnly } from '../components/CustodialOnly';
 import { TokenLogo } from '../components/TokenLogo';
 import {
   SignTransactionModal,
@@ -421,13 +420,7 @@ const styles = StyleSheet.create({
   spacer: { flex: 1, minHeight: 24 },
 });
 
-/** Custodial-only screen: while the Circle wallet is the
- *  active wallet this redirects to the Circle Home instead of
- *  signing with the custodial key (see CustodialOnly). */
+/** Signs with the custodial key. */
 export default function Send() {
-  return (
-    <CustodialOnly>
-      <SendScreen />
-    </CustodialOnly>
-  );
+  return <SendScreen />;
 }

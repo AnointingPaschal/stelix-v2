@@ -114,9 +114,4 @@ describe('logo audit — owned surfaces', () => {
     expect(liq).toMatch(/<TokenLogo chainId=\{POOL_CHAIN_ID\} address=\{poolToken\.address\} symbol=\{poolToken\.symbol\}/);
     expect(liq).toMatch(/<TokenLogo chainId=\{POOL_CHAIN_ID\} address=\{quoteToken\.address\} symbol=\{quoteToken\.symbol\}/);
   });
-  it('Circle wallet: Network line shows the chain logo', () => {
-    expect(src('src/app/circle.tsx')).toMatch(
-      /<TokenLogo chainId=\{arc\.id\} address="" symbol=\{arc\.nativeSymbol\}/,
-    );
-  });
 });

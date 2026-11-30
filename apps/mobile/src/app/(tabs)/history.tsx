@@ -13,17 +13,15 @@
  *  enhancement when one is already set. Refresh re-fetches balances,
  *  locks AND history from the store, so the spinner means new on-chain
  *  data, not a timer. */
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { RefreshCw } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
-import { useCircleWalletOptional } from '../../store/CircleWalletContext';
-import { isCircleWalletKind } from '../../lib/activeWalletKind';
 import { fmtNum, shortAddress } from '../../lib/format';
-import { fetchHistory, filterHistory, historyRowStatus, type TxRecord } from '../../lib/history';
+import { historyRowStatus, type TxRecord } from '../../lib/history';
 import { discoverChainLabel } from '../../lib/discover';
 import { trustWalletNativeLogoUrl } from '../../lib/tokenLogos';
 import { useTokenLogo } from '../../components/TokenLogo';
@@ -128,55 +126,21 @@ function HistoryRow({ t, availableChains }: { t: TxRecord; availableChains: Chai
 }
 
 export default function History() {
-  const { history, allHistory, historyError, historyNotice, historySettings, rpcNodes, availableChains, showDust, setShowDust, refreshAll, settings, activeWalletKind } = useApp();
-  const circle = useCircleWalletOptional();
-  /** Circle wallet active: this tab shows the Circle wallet's Arc
-   *  history (same on-chain fetch as the store's, for the Circle
-   *  address) instead of the custodial wallet's. */
-  const isCircle = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
-  const circleAddress = circle?.activeWallet?.address ?? '';
-  const [circleAllTxs, setCircleAllTxs] = useState<TxRecord[]>([]);
-  const [circleError, setCircleError] = useState<string | null>(null);
-  const [circleNotice, setCircleNotice] = useState<string | null>(null);
+  const { history, allHistory, historyError, historyNotice, historySettings, availableChains, showDust, setShowDust, refreshAll } = useApp();
   const [refreshing, setRefreshing] = useState(false);
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isWide = width >= 768;
 
-  const loadCircleHistory = useCallback(async (forceRefresh = false) => {
-    if (!circleAddress) return;
-    try {
-      const res = await fetchHistory('arc-mainnet', circleAddress, {
-        historySettings,
-        rpcNodes,
-        forceRefresh,
-      });
-      setCircleAllTxs(res.txs);
-      setCircleError(res.error);
-      setCircleNotice(res.notice);
-    } catch (e) {
-      setCircleError(e instanceof Error ? e.message : String(e));
-    }
-  }, [circleAddress, historySettings, rpcNodes]);
-
-  useEffect(() => {
-    if (!isCircle) return;
-    void loadCircleHistory();
-  }, [isCircle, loadCircleHistory]);
-
   // The store already hides spam in `history` unless showDust is on —
   // the old screen kept its own local toggle over the already-filtered
   // list, so the spam count was always 0 and the toggle never appeared.
   // The count comes from the unfiltered list and the toggle drives the
-  // store, so it actually reveals the hidden transfers. The Circle
-  // branch filters its own list with the same rule.
-  const circleHistory = filterHistory(circleAllTxs, { showDust: showDust || !settings.hideSpam });
-  const list = isCircle ? circleHistory : history;
-  const spamCount = isCircle
-    ? circleAllTxs.filter((t) => t.isSpam).length
-    : allHistory.filter((t) => t.isSpam).length;
-  const shownError = isCircle ? circleError : historyError;
-  const shownNotice = isCircle ? circleNotice : historyNotice;
+  // store, so it actually reveals the hidden transfers.
+  const list = history;
+  const spamCount = allHistory.filter((t) => t.isSpam).length;
+  const shownError = historyError;
+  const shownNotice = historyNotice;
 
   // Real refresh: re-fetches balances, locks AND history from the store
   // (refreshAll), so the spinner means new on-chain data, not a timer.
@@ -184,8 +148,7 @@ export default function History() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      if (isCircle) await loadCircleHistory(true);
-      else await refreshAll();
+      await refreshAll();
     } finally {
       setRefreshing(false);
     }
@@ -231,9 +194,7 @@ export default function History() {
               ? 'Your past activity could not be loaded. Pull to refresh to try again — anything you send, swap or lock in the app will appear here.'
               : shownNotice
                 ? 'Your recent activity in this app will appear here once you send, swap or lock something. Pull to refresh to try loading past activity again.'
-                : isCircle
-                  ? 'Sends and receives on Arc will appear here.'
-                  : 'Sends, receives, swaps and lock events will appear here.'
+                : 'Sends, receives, swaps and lock events will appear here.'
           }
         />
       ) : (

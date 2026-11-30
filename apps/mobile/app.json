@@ -22,18 +22,6 @@
       "expo-router",
       "expo-secure-store",
       [
-        "@circle-fin/w3s-pw-react-native-sdk/plugins/withCopyFiles",
-        {
-          "sourceDir": "prebuild-sync-src",
-          "targetDir": ".",
-          "overwrite": true
-        }
-      ],
-      "@circle-fin/w3s-pw-react-native-sdk/plugins/podfile-modifier",
-      "@circle-fin/w3s-pw-react-native-sdk/plugins/apple-signin-entitlements",
-      "@circle-fin/w3s-pw-react-native-sdk/plugins/infoplist-config",
-      "./plugins/withCircleSocialLogin",
-      [
         "expo-local-authentication",
         {
           "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock your wallet and sign transactions."
@@ -54,7 +42,7 @@
           "android": {
             "enableProguardInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
-            "extraProguardRules": "-dontwarn com.google.firebase.**\n-keepattributes Signature\n-keepattributes *Annotation*\n-keep class com.google.gson.** { *; }\n-keep class circle.programmablewallet.sdk.** { *; }\n-keep class com.circlefin.programmablewalletrnsdk.** { *; }\n-dontwarn circle.programmablewallet.sdk.**"
+            "extraProguardRules": "-dontwarn com.google.firebase.**\n-keepattributes Signature\n-keepattributes *Annotation*\n-keep class com.google.gson.** { *; }"
           }
         }
       ]
@@ -68,7 +56,6 @@
       "favicon": "./assets/favicon.png"
     },
     "extra": {
-      "circleAppId": "d15deb9f-8d3c-5c06-be01-de05897d30ea",
       "router": {
         "asyncRoutes": {
           "web": true

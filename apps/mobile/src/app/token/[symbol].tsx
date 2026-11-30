@@ -26,7 +26,6 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { ChevronLeft, EyeOff, Lock, RefreshCw, Star } from 'lucide-react-native';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
-import { isCircleWalletKind } from '../../lib/activeWalletKind';
 import { isWatched, toggleWatchlist, watchKey as buildWatchKey } from '../../lib/watchlist';
 import {
   COINGECKO_IDS_BY_SYMBOL,
@@ -71,8 +70,6 @@ import {
   type CreateLockOnChainParams,
   type LadderStage,
 } from '../../lib/vault';
-import { isCircleLockAvailable } from '../../lib/circleVault';
-import { useCircleWalletOptional } from '../../store/CircleWalletContext';
 import {
   SignTransactionModal,
   type SignTxRequest,
@@ -107,7 +104,7 @@ export default function TokenDetail() {
     address?: string;
     chainId?: string;
   }>();
-  const { tokens, locks, chain: activeChain, address: walletAddress, settings, addLock, addTx, refreshLocks, refreshBalances, adminFees, appConfig, adminTokens, availableChains, activeWalletKind } = useApp();
+  const { tokens, locks, chain: activeChain, address: walletAddress, settings, addLock, addTx, refreshLocks, refreshBalances, adminFees, appConfig, adminTokens, availableChains } = useApp();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // 320–430px phones keep the compact v1 layout; 768px+ centres the
@@ -576,40 +573,11 @@ export default function TokenDetail() {
   const [breakMode, setBreakMode] = useState<BreakMode>('immutable');
   const [reviewOpen, setReviewOpen] = useState(false);
   const [signModal, setSignModal] = useState<SignTxRequest | null>(null);
-  const [circleBusy, setCircleBusy] = useState(false);
   // Inline validation error for the lock form. Never Alert.alert here:
   // on react-native-web it is an empty no-op, so the user would see
   // nothing — the same failure mode as the old Create/Import screens.
   const [lockError, setLockError] = useState<string | null>(null);
 
-  const circle = useCircleWalletOptional();
-  const useCircleLock =
-    circle?.ready === true &&
-    circle.activeWallet !== null &&
-    activeChain.id === 'arc-mainnet';
-  /** Circle wallet active: the Balance / Value / Locked cards, the
-   *  Holdings card and the custodial actions below all read the
-   *  custodial wallet, so they are hidden — the Circle wallet's own
-   *  numbers live on its Home screen. Lock stays only through the
-   *  Circle path on Arc (useCircleLock): when the Circle wallet is
-   *  active but that path does not apply, the lock entry points are
-   *  hidden too, so the custodial lock can never run for it. */
-  const isCircleWallet = isCircleWalletKind(activeWalletKind) && circle?.activeWallet != null;
-  // Circle lock availability — the SAME predicate the Circle lock
-  // builder refuses on (lib/circleVault.ts isCircleLockAvailable,
-  // with the merged admin-registered vault address). When the
-  // Circle path would refuse, the lock entry points below are
-  // hidden instead of showing an error. Only the Circle path is
-  // gated: the custodial lock card and its not-deployed note are
-  // unchanged. With the Arc Mainnet vault registered (live sync),
-  // this is true and the Circle lock UI stays.
-  const circleLockUnavailable = useCircleLock && !isCircleLockAvailable(activeChain.id, activeChain.vaultContract);
-  /** Lock entry points (Create Discipline card + Lock button) exist
-   *  only for the wallet that can actually lock: the custodial path
-   *  when the custodial wallet is active, the Circle path on Arc
-   *  when the Circle wallet is active. An existing lock always keeps
-   *  its View Lock button (handled at the button itself). */
-  const showLockEntry = !circleLockUnavailable && (!isCircleWallet || useCircleLock);
   // Live fee config and feature flags (same source the wizard used).
   const fees = adminFees.fees;
   const slippageBps = Math.round(fees.defaultSlippagePct * 100);
@@ -734,9 +702,8 @@ export default function TokenDetail() {
   }
 
   /** Review sheet Confirm: validates everything again, then opens the
-   *  signing modal (or the Circle PIN UI on Arc). Nothing is signed
-   *  here — the modal collects the session password (or biometrics)
-   *  and calls signLock below. */
+   *  signing modal. Nothing is signed here — the modal collects the
+   *  session password (or biometrics) and calls signLock below. */
   async function confirmLock() {
     setLockError(null);
     if (customPriceError) {
@@ -775,15 +742,6 @@ export default function TokenDetail() {
       setReviewOpen(false);
       return;
     }
-    // Circle Arc wallet: approve + createLock in the Circle PIN UI
-    // instead of the password signing modal. The vault-not-deployed
-    // check above already refused, so a Circle lock can only run once
-    // a vault actually exists on Arc.
-    if (useCircleLock) {
-      setReviewOpen(false);
-      await confirmCircleLock();
-      return;
-    }
     setReviewOpen(false);
     setSignModal({
       title: 'Confirm Lock',
@@ -809,9 +767,8 @@ export default function TokenDetail() {
     });
   }
 
-  /** Shared lock parameters for both signing paths (self-custody
-   *  signLock below and the Circle confirmCircleLock). Returns null
-   *  when there is no lockable token / stablecoin. */
+  /** Shared lock parameters for the self-custody signLock below.
+   *  Returns null when there is no lockable token / stablecoin. */
   function lockParams(): CreateLockOnChainParams | null {
     if (!storeToken || !address) return null;
     const stablecoin = getChain(activeChain.id).exitStablecoinAddress;
@@ -844,29 +801,6 @@ export default function TokenDetail() {
     const signer = await getSignerForChain(password, activeChain.id);
     const { txHash, lockId } = await createLockOnChain(signer, params);
     return { hash: txHash, blockNumber: null, lockId };
-  }
-
-  /** Circle Arc lock: approve + createLock as two user-approved Circle
-   *  contract-execution challenges (Circle PIN UI). Refuses honestly
-   *  when no vault is deployed — lib/circleVault.ts returns the
-   *  not-deployed reason before any challenge is created. */
-  async function confirmCircleLock(): Promise<void> {
-    if (!circle) return;
-    const params = lockParams();
-    if (!params) {
-      setLockError('No token to lock.');
-      return;
-    }
-    setCircleBusy(true);
-    setLockError(null);
-    try {
-      const txHash = await circle.createVaultLock(params);
-      await onLockSigned({ hash: txHash, blockNumber: null, lockId: null });
-    } catch {
-      setLockError('The lock could not be created. Please try again.');
-    } finally {
-      setCircleBusy(false);
-    }
   }
 
   async function onLockSigned(res: SignTxResult) {
@@ -986,11 +920,9 @@ export default function TokenDetail() {
           </Pressable>
         </View>
 
-        {/* Balance / Value / Locked — custodial wallet numbers, hidden
-            while the Circle wallet is active (its numbers live on its
-            Home screen). The chart, safety score and market data stay:
-            they describe the token, not the wallet. */}
-        {isCircleWallet ? null : (
+        {/* Balance / Value / Locked — custodial wallet numbers. The
+            chart, safety score and market data stay: they describe
+            the token, not the wallet. */}
         <View style={styles.statCards}>
           <View style={styles.statCard}>
             <Text style={styles.statLabel}>Balance</Text>
@@ -1008,7 +940,6 @@ export default function TokenDetail() {
             <Text style={styles.statSub} numberOfLines={1}>{locked > 0 ? 'In vault' : 'None'}</Text>
           </View>
         </View>
-        )}
 
         <Card style={styles.chartCard}>
           <View style={styles.chartHead}>
@@ -1126,12 +1057,7 @@ export default function TokenDetail() {
           )}
         </Card>
 
-        {/* Create Discipline — hidden for the Circle wallet when the
-            Circle lock path is unavailable (no vault registered for
-            Arc), and hidden while the Circle wallet is active without
-            that path: the custodial lock must never run for it. The
-            custodial card is unchanged. */}
-        {!showLockEntry ? null : (
+        {/* Create Discipline — the custodial lock card. */}
         <Card dark style={styles.disciplineCard}>
           <View style={styles.discHead}>
             <View style={styles.discIcon}>
@@ -1296,7 +1222,7 @@ export default function TokenDetail() {
           ) : null}
           <Btn label="Review & Lock" variant="secondary" onPress={reviewLock} style={styles.reviewBtn} />
           {lockError ? <Text style={styles.lockError}>{lockError}</Text> : null}
-        </Card>)}
+        </Card>
 
         <SectionTitle title="Price Performance" />
             <Card>
@@ -1331,10 +1257,7 @@ export default function TokenDetail() {
               <DataRow label="Buy Pressure" value={buyPressure === null ? '—' : `${Math.round(buyPressure * 100)}%`} tone={buyPressure === null ? undefined : buyPressure >= 0.5 ? 'mint' : 'red'} />
             </Card>
 
-            {/* Your Holdings — custodial wallet numbers, hidden while
-                the Circle wallet is active. */}
-            {isCircleWallet ? null : (
-            <>
+            {/* Your Holdings — custodial wallet numbers. */}
             <SectionTitle title="Your Holdings" />
             <Card>
               <DataRow label="Available" value={`${fmtNum(balance, 4)} ${sym}`} />
@@ -1345,36 +1268,23 @@ export default function TokenDetail() {
                 value={activeLock ? fmtDate(activeLock.unlockTime) : 'No Active Lock'}
               />
             </Card>
-            </>
-            )}
 
         <View style={styles.actions}>
-          {/* The 'Lock' action is hidden for the Circle wallet when
-              the Circle lock path is unavailable (same gate as the
-              Create Discipline card). 'View Lock' — an existing
-              lock — always stays. 'Send' and 'Swap' are custodial
-              actions and are hidden while the Circle wallet is
-              active (its Send lives on its Home screen). */}
-          {activeLock || showLockEntry ? (
+          {/* 'View Lock' — an existing lock — always stays. */}
           <Btn
             label={activeLock ? 'View Lock' : 'Lock'}
             variant="mint"
             onPress={() => (activeLock ? router.push(`/vault/${activeLock.id}`) : reviewLock())}
             style={styles.actionBtn}
           />
-          ) : null}
-          {isCircleWallet ? null : (
-          <>
           <Btn label="Send" onPress={() => router.push('/send')} style={styles.actionBtn} />
           <Btn label="Swap" variant="ghost" onPress={() => router.push({ pathname: '/swap', params: { from: sym } })} style={styles.actionBtn} />
-          </>
-          )}
         </View>
         {/* Add Liquidity — only for the registry pool token (STX) on
-            Arc Mainnet, and only for the custodial wallet. The screen
-            resolves the token from the registry itself; until the new
-            token is registered it explains there is no pool to seed yet. */}
-        {isPoolToken && !isCircleWallet ? (
+            Arc Mainnet. The screen resolves the token from the registry
+            itself; until the new token is registered it explains there
+            is no pool to seed yet. */}
+        {isPoolToken ? (
           <Btn label="Add Liquidity" variant="ghost" onPress={() => router.push('/add-liquidity')} style={styles.liquidityBtn} />
         ) : null}
         <View style={styles.iconRow}>
@@ -1404,18 +1314,14 @@ export default function TokenDetail() {
         </BottomSheet>
 
         {/* Review sheet — opens from "Review & Lock". Confirming here
-            opens the signing modal below (or the Circle PIN UI on Arc). */}
+            opens the signing modal below. */}
         <BottomSheet visible={reviewOpen} onClose={() => setReviewOpen(false)} title="Review your lock">
           <View style={styles.reviewCard}>
             <ReviewRow label="Token" value={`${fmtNum(amt)} ${sym} (${fmtUsd(amt * entryPrice)})`} />
             <ReviewRow label="Chain" value={getChainDisplayName(tokenChain, availableChains)} />
             <ReviewRow
               label="Wallet"
-              value={
-                useCircleLock && circle?.activeWallet
-                  ? `Arc wallet · ${circle.activeWallet.address.slice(0, 6)}…${circle.activeWallet.address.slice(-4)}`
-                  : `Self-custody · ${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`
-              }
+              value={`Self-custody · ${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`}
             />
             <ReviewRow label="Unlock date" value={new Date(unlockTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} />
             <ReviewRow label="Target" value={targetPrice ? `${targetMultiple}x · ${fmtPrice(targetPrice)}` : 'None — date lock'} />
@@ -1430,16 +1336,12 @@ export default function TokenDetail() {
           </View>
           <Text style={styles.sentence}>{lockSummarySentence(preview, exitLabel)}</Text>
           <Text style={styles.reviewHint}>
-            {useCircleLock
-              ? 'Review the terms above, then confirm — you will be asked to approve the token approval and the lock, one at a time. Nothing is submitted until you approve both.'
-              : 'Review the terms above, then confirm in the signing sheet — your session password authorises the lock.'}
+            Review the terms above, then confirm in the signing sheet — your session password authorises the lock.
           </Text>
           <Btn
-            label={useCircleLock ? (circleBusy ? 'Waiting for approval…' : 'Confirm') : 'Confirm Lock'}
+            label="Confirm Lock"
             variant="mint"
             onPress={() => void confirmLock()}
-            disabled={circleBusy}
-            loading={circleBusy}
             style={styles.confirmBtn}
           />
         </BottomSheet>
@@ -1456,9 +1358,8 @@ export default function TokenDetail() {
     </KeyboardAvoidingView>
     {/* Floating BUY/SELL — pinned above the bottom nav, never scrolls
         away. Hidden for USDC itself: buying/selling USDC for USDC is
-        not a trade. Hidden while the Circle wallet is active: Swap is
-        a custodial feature. */}
-    {sym !== 'USDC' && !isCircleWallet ? (
+        not a trade. */}
+    {sym !== 'USDC' ? (
       <View style={[styles.tradeBar, isWide ? styles.tradeBarWide : null]}>
         <Btn label="BUY" variant="mint" onPress={() => openSwap('buy')} style={styles.tradeBtn} />
         <Btn label="SELL" variant="primary" onPress={() => openSwap('sell')} style={styles.tradeBtn} />

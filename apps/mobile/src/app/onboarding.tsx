@@ -1,11 +1,7 @@
 /** Screen 2 — Welcome (v1 compact): small logo, "Welcome to Stelix" 18px,
  *  short intro, three compact points, wallet choice:
  *  - Self-custody wallet (seed phrase): create new / import existing.
- *  The Circle wallet card was REMOVED from this first-run screen
- *  2026-11-30 at the user's instruction (he crossed it out) — a new
- *  user starts with a seed wallet; the Circle wallet is created later
- *  from inside the app, via the "Circle wallet" card on the
- *  Import / Create wallet page. No oversized headings. */
+ *  No oversized headings. */
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';

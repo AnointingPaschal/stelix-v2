@@ -57,16 +57,18 @@ describe('AppShell exports', () => {
     const text = src(SHELL);
     expect(text).toContain('NetworkSheet');
     expect(text).toContain('setNetOpen(true)');
-    // The pill shows the ACTIVE wallet's address: the Circle wallet's
-    // Arc address while it is active, the custodial address otherwise.
+    // The pill shows the custodial wallet's address; the chain pill
+    // is always the picker — there is no second wallet kind.
     expect(text).toContain('shortAddress(displayAddress');
-    expect(text).toContain('isCircleActive');
+    expect(text).toContain('const displayAddress = address;');
+    expect(text).not.toContain('isCircleActive');
+    expect(text).not.toContain('useCircleWalletOptional');
     expect(text).toContain("useApp()");
   });
 
   it('AppHeader builds the Wallets sheet from useApp + Clipboard copy of the active address', () => {
     const text = src(SHELL);
-    expect(text).toMatch(/wallets, activeWalletId, activeWalletKind, setActiveWalletKind, switchWallet, removeWallet/);
+    expect(text).toMatch(/wallets, activeWalletId, switchWallet, removeWallet/);
     expect(text).toContain('Clipboard.setStringAsync(w.address)');
     expect(text).toContain('switchWallet(w.id)');
     expect(text).toContain('removeWallet(w.id)');
@@ -200,43 +202,29 @@ describe('text removal in AppShell files', () => {
   });
 });
 
-describe('Wallets sheet: Circle row only when a Circle wallet exists', () => {
-  it('the Circle row is gated on the wallet itself, not on the provider being mounted', () => {
+describe('Wallets sheet: custodial wallets only', () => {
+  it('the sheet lists the saved wallets with a switch + copy-tap, and nothing else', () => {
     const text = src(SHELL);
-    expect(text).toMatch(/const hasCircleWallet = circle\?\.activeWallet != null/);
-    expect(text).toMatch(/\{hasCircleWallet \? \(/);
-    expect(text).not.toMatch(/\{circle \? \(\n\s+<Pressable/);
+    expect(text).toContain('wallets.map((w, i) => {');
+    expect(text).toMatch(/const isActive = w\.id === activeWalletId;/);
+    expect(text).toContain('switchWallet(w.id)');
+    expect(text).toContain('Clipboard.setStringAsync(w.address)');
   });
 
-  it('the "Arc only, no seed phrase" footer line is hidden with the row', () => {
+  it('no second wallet kind: no Circle row, no kind switch, no link to /circle', () => {
     const text = src(SHELL);
-    expect(text).toMatch(
-      /\{hasCircleWallet \? \(\n\s+<Text style=\{styles\.sheetHint\}>The Circle wallet is Arc only and has no seed phrase\.<\/Text>/,
-    );
-  });
-
-  it('when a Circle wallet exists the row switches to it: Arc logo, address, checkmark when active — it is a real wallet switch, not a link to /circle', () => {
-    const text = src(SHELL);
-    expect(text).toContain('Circle wallet');
-    expect(text).toContain("setActiveWalletKind('circle')");
-    expect(text).toContain('chainId="arc-mainnet"');
-    expect(text).toContain('Check');
+    expect(text).not.toContain('Circle wallet');
+    expect(text).not.toContain('hasCircleWallet');
+    expect(text).not.toContain('isCircleActive');
+    expect(text).not.toContain('setActiveWalletKind');
     expect(text).not.toContain("router.push('/circle')");
-  });
-});
-
-describe('header honours the Circle kind while the wallet list loads', () => {
-  it('the address pill shows the empty state, not the custodial address, while the Circle wallets load', () => {
-    const text = src(SHELL);
-    expect(text).toContain('circleWalletsLoading');
-    expect(text).toContain('!circle.walletsLoaded');
-    expect(text).toMatch(
-      /const displayAddress = isCircleActive && circleAddress \? circleAddress : circleWalletsLoading \? '' : address;/,
-    );
+    expect(text).not.toContain('Arc only');
   });
 
-  it('the chain pill already shows the fixed Arc badge while the Circle wallets load', () => {
+  it('the chain pill is always the picker — never a fixed badge', () => {
     const text = src(SHELL);
-    expect(text).toMatch(/{\(isCircleActive \|\| circleWalletsLoading\) \? \(/);
+    expect(text).toContain('<Pressable style={styles.netPill} onPress={() => setNetOpen(true)}>');
+    expect(text).not.toMatch(/{\(isCircleActive \|\| circleWalletsLoading\) \? \(/);
+    expect(text).not.toContain('circleWalletsLoading');
   });
 });

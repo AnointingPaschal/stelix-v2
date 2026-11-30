@@ -29,8 +29,7 @@
  */
 import { ethers } from 'ethers';
 import { EVM_NATIVE_RPC_DECIMALS, getChain, getChainDisplayName, type ChainConfig } from './chains';
-import { CIRCLE_ARC_GATE_OFF, resolveCircleDefaultTokens, type CircleArcGate } from './circleTokens';
-import type { CircleProducts } from './circleProducts';
+import { ARC_GATE_OFF, resolveArcDefaultTokens, type ArcGate } from './arcDefaultTokens';
 import { fetchDexScreenerToken, fetchMajorPrices } from './prices';
 import { fetchSolanaBalances } from './solana';
 import { getExplorerApiKeyAsync } from './history';
@@ -1064,8 +1063,7 @@ export async function fetchBalances(
   address: string,
   importedTokens?: ImportedToken[],
   registryTokens?: RegistryTokenInput[],
-  circleArc?: CircleArcGate,
-  circleProducts?: CircleProducts | null,
+  arcGate?: ArcGate,
 ): Promise<BalancesResult> {
   const chain = getChain(chainId);
   const startedAt = Date.now();
@@ -1165,24 +1163,23 @@ export async function fetchBalances(
   // auto-discovery run BEFORE balances are read, so the new rows get
   // balances and prices in the same pass. Both are silent on failure.
   const stables = await resolveDefaultStables(chain, imported, registryTokens ?? []);
-  // Circle default tokens (EURC / cirBTC, plus ARC when the
-  // admin gate allows it) — the SAME shared list the Circle wallet
-  // screen shows, so the custodial Arc view lists them too with no
-  // duplicated list and no hand-added registry rows. Pinned verified
-  // rows: they show at $0.00 and are never pruned as discovered rows.
-  // USDC is not re-added here — it is already the native row on Arc.
-  const circleTokens =
+  // Arc default tokens (EURC / cirBTC, plus ARC when the
+  // admin gate allows it) — the pinned list for the custodial Arc
+  // view, with no duplicated list and no hand-added registry rows.
+  // Pinned verified rows: they show at $0.00 and are never pruned
+  // as discovered rows. USDC is not re-added here — it is already
+  // the native row on Arc.
+  const arcTokens =
     chain.id === 'arc-mainnet'
-      ? await resolveCircleDefaultTokens(
+      ? await resolveArcDefaultTokens(
           chain,
           [...imported, ...stables],
           registryTokens ?? [],
-          circleArc ?? CIRCLE_ARC_GATE_OFF,
+          arcGate ?? ARC_GATE_OFF,
           {},
-          circleProducts ?? null,
         )
       : [];
-  const withStables = [...imported, ...stables, ...circleTokens];
+  const withStables = [...imported, ...stables, ...arcTokens];
   // Hidden-set hook (the ONLY discovery-path change): a token the user
   // toggled off in the import screen is skipped here, so it cannot
   // reappear on the next refresh. Derived rows (registry, default

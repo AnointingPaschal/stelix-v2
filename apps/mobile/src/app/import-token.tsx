@@ -50,7 +50,6 @@ import { findRegistryToken, isRegistryTokenHidden, registryHiddenKeys } from '..
 import { BottomSheet, Btn, Card, ScreenHeader, Skeleton } from '../components/ui';
 import { TokenLogo } from '../components/TokenLogo';
 import { BottomNav } from '../components/AppShell';
-import { CustodialOnly } from '../components/CustodialOnly';
 
 /** One row in the import screen: a search hit (decimals unknown until
  *  activation) or an address preview (decimals known). */
@@ -790,13 +789,7 @@ const styles = StyleSheet.create({
   shell: { backgroundColor: COLORS.bg, flex: 1 },
 });
 
-/** Custodial-only screen: while the Circle wallet is the
- *  active wallet this redirects to the Circle Home instead of
- *  signing with the custodial key (see CustodialOnly). */
+/** Signs with the custodial key. */
 export default function ImportTokenScreen() {
-  return (
-    <CustodialOnly>
-      <ImportTokenContent />
-    </CustodialOnly>
-  );
+  return <ImportTokenContent />;
 }

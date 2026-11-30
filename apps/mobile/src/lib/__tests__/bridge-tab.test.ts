@@ -150,7 +150,7 @@ describe('CCTP bridge screen: advanced USDC view', () => {
     expect(text).toContain('Bridge progress');
     expect(text).toContain('BridgeStep');
     expect(text).toContain('Burn USDC');
-    expect(text).toContain('Circle confirmation');
+    expect(text).toContain('Confirmation');
     expect(text).toContain('Collect USDC');
     expect(text).toContain("state={burnHash ? 'done' : 'todo'}");
     expect(text).toContain("state={attestation ? 'done' : phase === 'waiting' ? 'active' : 'todo'}");

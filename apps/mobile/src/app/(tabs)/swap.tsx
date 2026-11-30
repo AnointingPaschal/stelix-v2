@@ -46,7 +46,6 @@ import { getChainDisplayName, isArcChainId } from '../../lib/chains';
 import { mergeSwapTokens, swapButtonState, type SwapToken } from '../../lib/swapTokens';
 import { BottomSheet, Btn, Card } from '../../components/ui';
 import { AppHeader } from '../../components/AppShell';
-import { CustodialOnly } from '../../components/CustodialOnly';
 import { TokenLogo } from '../../components/TokenLogo';
 import { PriceChart } from '../../components/PriceChart';
 import {
@@ -895,13 +894,7 @@ const styles = StyleSheet.create({
   tokenSymbol: { color: COLORS.text, flexShrink: 1, fontSize: 14, fontWeight: '700' },
 });
 
-/** Custodial-only screen: while the Circle wallet is the
- *  active wallet this redirects to the Circle Home instead of
- *  signing with the custodial key (see CustodialOnly). */
+/** Signs with the custodial key. */
 export default function Swap() {
-  return (
-    <CustodialOnly>
-      <SwapScreen />
-    </CustodialOnly>
-  );
+  return <SwapScreen />;
 }

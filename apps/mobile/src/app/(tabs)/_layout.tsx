@@ -18,6 +18,15 @@ import { TabIcon } from '../../components/TabIcon';
  *  components/AppShell.tsx BottomNav (stack screens), so the nav never
  *  changes its look between tab and stack screens.
  *
+ *  Floating rounded bar: fully rounded corners, a soft shadow, and an
+ *  8px lift off the bottom edge (marginBottom, in flow — the screens'
+ *  area shrinks by the same 8px, so no content ever slides under the
+ *  bar). Same treatment in AppShell BottomNav, so the two match
+ *  exactly. The bar stays full-width (capped at 720px, centred) —
+ *  side margins would need absolute positioning, which would let
+ *  content slide underneath; the lift + rounding + shadow carry the
+ *  floating look instead.
+ *
  *  The bar is capped at the same 720px as the screen content column
  *  (components/ui.tsx centeredContent) and centred — on a wide desktop
  *  viewport it used to stretch full-width with the tabs bunched on the
@@ -50,16 +59,18 @@ export default function TabsLayout() {
         tabBarLabelPosition: 'below-icon',
         tabBarStyle: {
           backgroundColor: '#fff',
-          borderTopColor: COLORS.border,
-          elevation: 10,
+          borderRadius: 28,
+          borderTopWidth: 0,
+          elevation: 12,
           height: 64 + insets.bottom,
+          marginBottom: 8,
           marginHorizontal: 'auto',
           maxWidth: 720,
           paddingBottom: 6 + insets.bottom,
           shadowColor: '#0B1220',
-          shadowOffset: { height: -6, width: 0 },
-          shadowOpacity: 0.08,
-          shadowRadius: 16,
+          shadowOffset: { height: 8, width: 0 },
+          shadowOpacity: 0.12,
+          shadowRadius: 20,
           width: '100%',
         },
         tabBarLabelStyle: { fontSize: 11, fontWeight: '700', marginTop: 2 },

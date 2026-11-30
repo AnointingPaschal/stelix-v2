@@ -980,10 +980,10 @@ export async function fetchHistory(
   // recent activity in that case.
   const partialNote = `Some past activity on ${getChainDisplayName(chain)} could not be loaded right now, so only your recent activity in this app is shown. Pull to refresh to try again.`;
   // Local ledger for this chain (Phase B merge): every wallet held in
-  // this app, not just the active address — a Circle-wallet send was
-  // recorded under the Circle address and was invisible until now.
-  // A failed read never blocks on-chain history — it just means no
-  // local rows. Mode 'onchain' skips the ledger entirely.
+  // this app, not just the active address — a send from another wallet
+  // on this device was recorded under that wallet's address and was
+  // invisible until now. A failed read never blocks on-chain history
+  // — it just means no local rows. Mode 'onchain' skips the ledger entirely.
   let local: LocalTxRecord[] = [];
   if (settings.mode !== 'onchain') {
     try {

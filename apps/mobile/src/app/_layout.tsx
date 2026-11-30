@@ -13,7 +13,6 @@ import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppProvider, useApp } from '../store/AppContext';
-import { CircleWalletProvider } from '../store/CircleWalletContext';
 import MaintenanceScreen from '../components/MaintenanceScreen';
 import { startLocalHistoryPolling } from '../lib/localHistory';
 import { fireTxStatusAlert } from '../lib/activityAlerts';
@@ -111,7 +110,6 @@ function RootNavigator() {
       <Stack.Screen name="create" />
       <Stack.Screen name="import" />
       <Stack.Screen name="wallet-setup" />
-      <Stack.Screen name="circle" />
       <Stack.Screen name="unlock" />
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="token/[symbol]" />
@@ -131,10 +129,8 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AppProvider>
-        <CircleWalletProvider>
-          <StatusBar style="dark" />
-          <RootNavigator />
-        </CircleWalletProvider>
+        <StatusBar style="dark" />
+        <RootNavigator />
       </AppProvider>
     </SafeAreaProvider>
   );

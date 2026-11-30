@@ -125,30 +125,6 @@ describe('parseAdminSync', () => {
     expect(parseAdminSync(syncBody({ networkMode: 'bogus' }))?.networkMode).toBeNull();
   });
 
-  it('parses the Circle Products switches from /api/sync (nested object, flat fallback, defaults)', () => {
-    // Absent entirely: the new four + social login ON, USYC yield + ARC OFF.
-    const absent = parseAdminSync(syncBody());
-    expect(absent?.circleProducts).toEqual({
-      gateway: true,
-      bridge: true,
-      eurc: true,
-      cirbtc: true,
-      usycYield: false,
-      arc: false,
-      socialLogin: true,
-    });
-    const nested = parseAdminSync(syncBody({ circleProducts: { gateway: false, eurc: false } }));
-    expect(nested?.circleProducts.gateway).toBe(false);
-    expect(nested?.circleProducts.eurc).toBe(false);
-    expect(nested?.circleProducts.bridge).toBe(true);
-    const flat = parseAdminSync(syncBody({ circleProductsGateway: false, circleProductsBridge: false }));
-    expect(flat?.circleProducts.gateway).toBe(false);
-    expect(flat?.circleProducts.bridge).toBe(false);
-    const gates = parseAdminSync(syncBody({ circleUsycYieldEnabled: true, circleArcEnabled: true }));
-    expect(gates?.circleProducts.usycYield).toBe(true);
-    expect(gates?.circleProducts.arc).toBe(true);
-  });
-
   it('maps a registry token logo_url to logoUrl (null when the row has none)', () => {
     const withLogo = parseAdminSync(syncBody({
       tokens: [
@@ -233,12 +209,12 @@ describe('History admin controls (parseHistorySettings)', () => {
   });
 });
 
-describe('ARC gate (parseCircleArcGate via /api/sync)', () => {
+describe('ARC gate (parseArcGate via /api/sync)', () => {
   const ARC_ADDR = '0x1111111111111111111111111111111111111111';
 
   it('defaults to OFF with no address when the fields are absent', () => {
-    expect(parseAdminSync(syncBody())?.circleArc).toEqual({ enabled: false, address: null });
-    expect(parseAdminSync({ version: 1, chains: [] })?.circleArc).toEqual({
+    expect(parseAdminSync(syncBody())?.arcGate).toEqual({ enabled: false, address: null });
+    expect(parseAdminSync({ version: 1, chains: [] })?.arcGate).toEqual({
       enabled: false,
       address: null,
     });
@@ -248,45 +224,21 @@ describe('ARC gate (parseCircleArcGate via /api/sync)', () => {
     const data = parseAdminSync(
       syncBody({ circleArcEnabled: true, circleArcAddress: ARC_ADDR }),
     );
-    expect(data?.circleArc).toEqual({ enabled: true, address: ARC_ADDR });
+    expect(data?.arcGate).toEqual({ enabled: true, address: ARC_ADDR });
   });
 
   it('accepts a nested circleArc record (persisted last-good payload)', () => {
     const data = parseAdminSync(
       syncBody({ circleArc: { enabled: true, address: ARC_ADDR } }),
     );
-    expect(data?.circleArc).toEqual({ enabled: true, address: ARC_ADDR });
+    expect(data?.arcGate).toEqual({ enabled: true, address: ARC_ADDR });
   });
 
   it('a malformed stored address is dropped, so ARC stays unlisted', () => {
     const data = parseAdminSync(
       syncBody({ circleArcEnabled: true, circleArcAddress: 'bogus' }),
     );
-    expect(data?.circleArc).toEqual({ enabled: true, address: null });
-  });
-});
-
-describe('USYC yield gate (parseCircleUsycYieldGate via /api/sync)', () => {
-  it('defaults to OFF when the field is absent', () => {
-    expect(parseAdminSync(syncBody())?.circleUsycYield).toEqual({ enabled: false });
-    expect(parseAdminSync({ version: 1, chains: [] })?.circleUsycYield).toEqual({
-      enabled: false,
-    });
-  });
-
-  it('parses the flat circleUsycYieldEnabled field', () => {
-    const data = parseAdminSync(syncBody({ circleUsycYieldEnabled: true }));
-    expect(data?.circleUsycYield).toEqual({ enabled: true });
-  });
-
-  it('accepts a nested circleUsycYield record (persisted last-good payload)', () => {
-    const data = parseAdminSync(syncBody({ circleUsycYield: { enabled: true } }));
-    expect(data?.circleUsycYield).toEqual({ enabled: true });
-  });
-
-  it('a mistyped flag falls back to OFF instead of showing the section', () => {
-    const data = parseAdminSync(syncBody({ circleUsycYieldEnabled: 'yes' }));
-    expect(data?.circleUsycYield).toEqual({ enabled: false });
+    expect(data?.arcGate).toEqual({ enabled: true, address: null });
   });
 });
 

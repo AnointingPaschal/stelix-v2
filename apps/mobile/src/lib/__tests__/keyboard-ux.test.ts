@@ -43,18 +43,16 @@ describe('keyboard UX: Wallets sheet has one Import / Create wallet entry', () =
     expect(text).not.toContain('Create New Wallet');
   });
 
-  it('the wallet-setup page has three options: Create new wallet (-> /create), Import existing wallet (-> /import) and Circle wallet (-> /circle)', () => {
+  it('the wallet-setup page has two options: Create new wallet (-> /create) and Import existing wallet (-> /import)', () => {
     expect(fs.existsSync(path.join(APP, 'wallet-setup.tsx'))).toBe(true);
     const text = src('src/app/wallet-setup.tsx');
     expect(text).toContain('Create new wallet');
     expect(text).toMatch(/router\.push\('\/create'\)/);
     expect(text).toContain('Import existing wallet');
     expect(text).toMatch(/router\.push\('\/import'\)/);
-    // The Circle card is the only way to reach Circle creation: the
-    // Circle row in the Wallets sheet is hidden until a Circle wallet
-    // exists, so without it a Circle wallet could never be created.
-    expect(text).toContain('Circle wallet');
-    expect(text).toMatch(/router\.push\('\/circle'\)/);
+    // No third wallet kind: the page is custodial-only.
+    expect(text).not.toContain('Circle wallet');
+    expect(text).not.toMatch(/router\.push\('\/circle'\)/);
   });
 
   it('both options carry the same add-alongside warning (nothing is replaced)', () => {

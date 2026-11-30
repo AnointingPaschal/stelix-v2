@@ -20,7 +20,6 @@ import { fmtUsd } from '../lib/format';
 import { disciplineScore } from '../lib/vault';
 import { Btn, Card, EmptyState, ScreenHeader, SectionTitle, centeredContent } from '../components/ui';
 import { BottomNav } from '../components/AppShell';
-import { CustodialOnly } from '../components/CustodialOnly';
 import { LockCard } from '../components/TokenRow';
 
 const GAUGE_SIZE = 168;
@@ -198,13 +197,7 @@ const styles = StyleSheet.create({
   },
 });
 
-/** Custodial-only screen: while the Circle wallet is the
- *  active wallet this redirects to the Circle Home instead of
- *  signing with the custodial key (see CustodialOnly). */
+/** Signs with the custodial key. */
 export default function Discipline() {
-  return (
-    <CustodialOnly>
-      <DisciplineScreen />
-    </CustodialOnly>
-  );
+  return <DisciplineScreen />;
 }

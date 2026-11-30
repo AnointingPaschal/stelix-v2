@@ -17,7 +17,7 @@ import { Btn, Card, RiskNote, centeredContent } from '../components/ui';
 import { useApp } from '../store/AppContext';
 
 export default function CreateWallet() {
-  const { setOnboarded, setUnlocked, refreshWallets, setActiveWalletKind } = useApp();
+  const { setOnboarded, setUnlocked, refreshWallets } = useApp();
   const insets = useSafeAreaInsets();
 
   const [step, setStep] = useState(0);
@@ -59,10 +59,6 @@ export default function CreateWallet() {
       const { mnemonic: phrase } = await createWallet(password, name);
       setMnemonic(phrase.split(' '));
       await refreshWallets();
-      // The new wallet becomes the active one: it is custodial, so
-      // the active kind is custodial even if the Circle wallet was
-      // active before.
-      setActiveWalletKind('custodial');
       setStep(1);
     } catch (e) {
       setError(`Could not create wallet: ${e instanceof Error ? e.message : String(e)}`);
