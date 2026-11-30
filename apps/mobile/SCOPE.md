@@ -131,7 +131,7 @@ and the `chains` / `addressBook` / `discover` / `swap` /
   / secure random (chain-agnostic).
 - `@react-native-async-storage/async-storage` — kv storage.
 - Navigation, charting (`react-native-svg`, `react-native-qrcode-svg`),
-  `lucide-react-native`, Safe Area, SecureStore, biometrics — UI/platform,
+  `react-native-bootstrap-icons`, Safe Area, SecureStore, biometrics — UI/platform,
   not chain-specific.
 
 ## Realtime admin sync + Maintenance Mode + admin network mode (2026-11-27)

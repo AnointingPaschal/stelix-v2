@@ -24,7 +24,7 @@ import {
   Settings as SettingsIcon,
   User,
   X,
-} from 'lucide-react-native';
+} from './icons';
 import * as Clipboard from 'expo-clipboard';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
@@ -194,8 +194,8 @@ const TABS = [
 
 /** Bottom nav for stack screens — the same 5 tabs, icons, labels,
  *  colours and height (60 + safe-area insets) as the native tab bar
- *  in (tabs)/_layout.tsx. Icons go through the shared TabIcon (soft
- *  mint pill on the active tab), so the nav never changes its look
+ *  in (tabs)/_layout.tsx. Icons go through the shared TabIcon (solid
+ *  navy pill on the active tab), so the nav never changes its look
  *  between tab and stack screens. Highlights the current route. */
 export function BottomNav() {
   const insets = useSafeAreaInsets();

@@ -22,7 +22,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, Lock, Plus, ShieldCheck, Target, TrendingUp } from 'lucide-react-native';
+import { KeyRound, Lock, Plus, ShieldCheck, Target, TrendingUp } from '../components/icons';
 import { COLORS } from '../theme';
 import { Btn, Card, ScreenHeader, centeredContent } from '../components/ui';
 

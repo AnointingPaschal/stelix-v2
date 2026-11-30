@@ -20,7 +20,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowDownUp, ChevronDown } from 'lucide-react-native';
+import { ArrowDownUp, ChevronDown } from '../../components/icons';
 import { ethers } from 'ethers';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';

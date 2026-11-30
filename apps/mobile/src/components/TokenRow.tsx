@@ -3,7 +3,7 @@
  *  price + 24h pill underneath, value right-aligned with balance below. */
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { BadgeCheck, ChevronRight, Lock } from 'lucide-react-native';
+import { BadgeCheck, ChevronRight, Lock } from './icons';
 import { COLORS } from '../theme';
 import { fmtNum, fmtPct, fmtPrice, fmtUsd, timeLeft } from '../lib/format';
 import type { TokenBalance } from '../lib/balances';

@@ -8,7 +8,7 @@
  * of Stelix is available.
  */
 import { Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ArrowUpCircle } from 'lucide-react-native';
+import { ArrowUpCircle } from './icons';
 import { COLORS, FONT, RADIUS, SHADOW } from '../theme';
 import { Btn } from './ui';
 import type { AppUpdate } from '../lib/appUpdate';

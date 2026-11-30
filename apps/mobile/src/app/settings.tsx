@@ -56,7 +56,7 @@ import {
   Timer,
   Trash2,
   X,
-} from 'lucide-react-native';
+} from '../components/icons';
 import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { getChainDisplayName } from '../lib/chains';

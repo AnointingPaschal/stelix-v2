@@ -1,6 +1,6 @@
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeftRight, Compass, History, Home, Settings as SettingsIcon } from 'lucide-react-native';
+import { ArrowLeftRight, Compass, History, Home, Settings as SettingsIcon } from '../../components/icons';
 import { COLORS } from '../../theme';
 import { TabIcon } from '../../components/TabIcon';
 
@@ -11,9 +11,10 @@ import { TabIcon } from '../../components/TabIcon';
  *  not a tab, as in v1. Launchpad is admin-only (apps/admin Launchpad
  *  Manager) and has no tab, screen or link in the wallet.
  *
- *  Icons: one family (lucide-react-native), rendered through the shared
- *  TabIcon — the active tab's glyph sits in a soft mint pill, inactive
- *  tabs are plain muted glyphs. The same component drives
+ *  Icons: one family (Bootstrap Icons, components/icons), rendered
+ *  through the shared TabIcon — the active tab's glyph sits in a
+ *  solid navy pill (the portfolio card's navy) with a white glyph,
+ *  inactive tabs are plain muted glyphs. The same component drives
  *  components/AppShell.tsx BottomNav (stack screens), so the nav never
  *  changes its look between tab and stack screens.
  *

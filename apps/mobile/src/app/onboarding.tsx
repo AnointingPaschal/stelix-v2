@@ -9,7 +9,7 @@
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, Lock, Target, TrendingUp } from 'lucide-react-native';
+import { KeyRound, Lock, Target, TrendingUp } from '../components/icons';
 import { COLORS } from '../theme';
 import { Btn, Card, RiskNote, centeredContent } from '../components/ui';
 

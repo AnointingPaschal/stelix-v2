@@ -15,7 +15,7 @@ import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput,
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { Fingerprint, Lock } from 'lucide-react-native';
+import { Fingerprint, Lock } from '../components/icons';
 import { COLORS } from '../theme';
 import { Btn, centeredContent } from '../components/ui';
 import { saveBiometricSessionPassword, unlockWallet } from '../lib/wallet';

@@ -9,7 +9,7 @@
  *  only when there is genuinely nothing to report. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Bell, ChevronLeft } from 'lucide-react-native';
+import { Bell, ChevronLeft } from '../components/icons';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Linking from 'expo-linking';

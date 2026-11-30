@@ -14,7 +14,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BadgeCheck, ShieldCheck, Wallet as WalletIcon } from 'lucide-react-native';
+import { BadgeCheck, ShieldCheck, Wallet as WalletIcon } from '../components/icons';
 import { COLORS } from '../theme';
 import { useCircleWallet } from '../store/CircleWalletContext';
 import { useAppOptional } from '../store/AppContext';

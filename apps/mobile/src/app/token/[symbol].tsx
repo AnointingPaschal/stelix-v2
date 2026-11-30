@@ -23,7 +23,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ChevronLeft, EyeOff, Lock, RefreshCw, Star } from 'lucide-react-native';
+import { ChevronLeft, EyeOff, Lock, RefreshCw, Star } from '../../components/icons';
 import { COLORS } from '../../theme';
 import { useApp } from '../../store/AppContext';
 import { isWatched, toggleWatchlist, watchKey as buildWatchKey } from '../../lib/watchlist';
