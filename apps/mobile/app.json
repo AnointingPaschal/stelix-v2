@@ -54,7 +54,7 @@
           "android": {
             "enableProguardInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
-            "extraProguardRules": "-dontwarn com.google.firebase.**"
+            "extraProguardRules": "-dontwarn com.google.firebase.**\n-keepattributes Signature\n-keepattributes *Annotation*\n-keep class com.google.gson.** { *; }\n-keep class circle.programmablewallet.sdk.** { *; }\n-keep class com.circlefin.programmablewalletrnsdk.** { *; }\n-dontwarn circle.programmablewallet.sdk.**"
           }
         }
       ]
