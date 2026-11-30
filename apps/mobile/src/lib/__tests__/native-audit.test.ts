@@ -260,6 +260,11 @@ describe('no web-only APIs in production src', () => {
         if (entry.name === '__tests__') continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
+        // Platform files (*.web.ts / *.web.tsx) only ever ship in the
+        // web build — Metro never puts them in the native bundle — so
+        // browser APIs in them cannot break a phone (e.g.
+        // circleWebSdk.web.ts removes Circle's iframe via document).
+        else if (/\.web\.tsx?$/.test(entry.name)) continue;
         else if (/\.tsx?$/.test(entry.name)) out.push(full);
       }
     };

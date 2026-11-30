@@ -106,6 +106,24 @@ export function mapWebExecuteError(error: unknown): Error {
   return new Error(message);
 }
 
+/**
+ * Remove Circle's challenge iframe ('sdkIframe') when it is still in
+ * the page after the challenge's effect has been confirmed on our
+ * side (a wallet appeared). The Web SDK removes the iframe itself
+ * on its onComplete / onClose postMessages — but when Circle's
+ * service posts neither, the full-screen iframe stays covering the
+ * app and the page looks frozen even though the wallet is already
+ * created. Call only after the effect is confirmed (wallet listed):
+ * before that the user may still be typing their PIN in it.
+ * Best-effort no-op when the iframe is already gone (or there is no
+ * document — Jest / native). Pure DOM, no SDK internals beyond the
+ * element id the SDK itself uses to find and remove it.
+ */
+export function dismissCircleChallengeUi(): void {
+  if (typeof document === 'undefined') return;
+  document.getElementById('sdkIframe')?.remove();
+}
+
 /** Minimal structural type for the Web SDK instance (the real type
  *  comes from the dynamic import — this file must never statically
  *  import the package, or Metro would pull it into the native

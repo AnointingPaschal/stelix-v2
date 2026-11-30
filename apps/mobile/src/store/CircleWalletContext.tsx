@@ -38,6 +38,7 @@ import {
   CIRCLE_LINKED_METHODS_KEY,
   CIRCLE_NEW_WALLET_ACCOUNT_TYPE,
   DEFAULT_CIRCLE_AUTH_METHODS,
+  awaitNewWallet,
   awaitWalletCreation,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
@@ -51,6 +52,7 @@ import {
   getCircleConfig,
   getCircleSdkDeviceId,
   getOrCreateCircleDeviceUserId,
+  isCircleChallengeInProgressError,
   isCircleLoginMethodError,
   listCircleWallets,
   loadCircleSdk,
@@ -103,6 +105,7 @@ import {
   type GatewayWithdrawalRecord,
 } from '../lib/gateway';
 import { buildCircleCreateLockChallenge } from '../lib/circleVault';
+import { dismissCircleChallengeUi } from '../lib/circleWebSdk';
 import type { CreateLockOnChainParams } from '../lib/vault';
 import { kvDelete, kvGet, kvSet } from '../lib/storage';
 
@@ -624,6 +627,12 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     setError(null);
     try {
       const session = await ensureUser();
+      // Snapshot first: the initialize challenge creates the first
+      // wallet, and the poll below must only count one that did not
+      // exist before it. Best-effort — a failed snapshot must not
+      // fail PIN setup; the poll then counts any wallet as new.
+      const before = await listWalletsForSession(session).catch(() => [] as CircleWallet[]);
+      const beforeIds = new Set(before.map((w) => w.id));
       // PIN setup also creates the first wallet at Circle, so the
       // initialize challenge carries the new-wallet account type
       // (SCA) — otherwise the first wallet would be EOA and the later
@@ -631,15 +640,30 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       const challenge = await createCircleChallenge(
         buildSetPinChallengeRequest(session.userId, CIRCLE_NEW_WALLET_ACCOUNT_TYPE),
       );
-      await executeChallenge(challenge);
-      setPinSet(true);
-      await recordLinked('pin', 'PIN');
-      // The initialize challenge created the first wallet — list it
-      // now, or the screen keeps saying "No Circle wallet on this
-      // device yet" and funnels the user into Create Arc Wallet for
-      // a duplicate (2026-11-30 browser proof). Best-effort: PIN
-      // setup itself already succeeded, so a failed list must not
-      // fail it — the wallets refresh on the next list.
+      try {
+        await executeChallenge(challenge);
+      } catch (e) {
+        // The Web SDK can report the initialize challenge as
+        // IN_PROGRESS when the PIN UI closes before Circle's backend
+        // flips it to COMPLETE — the PIN is still set (2026-11-30
+        // browser proof: the later Create flow accepted the PIN).
+        // That is "no verdict yet", not a failure: verify by
+        // waiting for the wallet below. Any other error still
+        // fails here.
+        if (!isCircleChallengeInProgressError(e)) throw e;
+      }
+      // The initialize challenge created the first wallet, but it
+      // appears ~45s later — a single re-list runs too early and the
+      // screen keeps saying "No Circle wallet on this device yet",
+      // funnelling the user into Create Arc Wallet for a duplicate
+      // (2026-11-30 browser proof). Poll briefly for it instead.
+      // Best-effort: the PIN UI itself completed, so a wallet that
+      // never appears within the cap must not fail PIN setup — it
+      // shows up on the next refresh.
+      const created = await awaitNewWallet({
+        listWallets: () => listWalletsForSession(session),
+        beforeIds,
+      });
       try {
         const list = await listWalletsForSession(session);
         setWallets(list);
@@ -647,6 +671,13 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       } catch {
         // Keep the last-known list; the next refresh picks it up.
       }
+      setPinSet(true);
+      await recordLinked('pin', 'PIN');
+      // Circle's full-screen iframe can stay covering the app when
+      // its service posts neither onComplete nor onClose — dismiss
+      // it now the wallet is confirmed, or the page looks frozen
+      // even though the wallet is already created.
+      if (created) dismissCircleChallengeUi();
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'PIN setup did not work. Try again.';
       setError(msg);
@@ -866,13 +897,19 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
     setError(null);
     try {
       const session = await ensureUser();
-      // Snapshot first: the confirmation below must only count a
-      // wallet that did not exist before this challenge.
-      const before = await listWalletsForSession(session);
+      // Snapshot + challenge creation are independent network calls
+      // — run them together instead of sequentially, so a slow
+      // connection does not pay two round trips before Circle's PIN
+      // prompt can even open. The snapshot still only counts wallets
+      // that existed before this challenge: the list call is bounded
+      // to 15s, far inside the ~45s before Circle creates the wallet.
+      const [before, challenge] = await Promise.all([
+        listWalletsForSession(session),
+        createCircleChallenge(
+          withLoginAuth(buildCreateWalletChallengeRequest(session.userId, CIRCLE_ARC_MAINNET), session),
+        ),
+      ]);
       const beforeIds = new Set(before.map((w) => w.id));
-      const challenge = await createCircleChallenge(
-        withLoginAuth(buildCreateWalletChallengeRequest(session.userId, CIRCLE_ARC_MAINNET), session),
-      );
       // Do NOT await the execute callback alone: on web the Web
       // SDK's execute() callback never fires for a createWallet
       // challenge when Circle's service closes the prompt without a
@@ -881,7 +918,7 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       // wallet list instead: a newly-appeared wallet resolves
       // immediately, and the 5-minute cap throws a plain message
       // instead of hanging. See awaitWalletCreation in lib/circle.ts.
-      await awaitWalletCreation({
+      const polled = await awaitWalletCreation({
         execute: executeChallenge(challenge),
         listWallets: () => listWalletsForSession(session),
         beforeIds,
@@ -889,6 +926,11 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
       const list = await listWalletsForSession(session);
       setWallets(list);
       await persistWallets(list);
+      // Circle's full-screen iframe can stay covering the app when
+      // its service posts neither onComplete nor onClose — dismiss
+      // it now the wallet is confirmed, or the page looks frozen
+      // even though the wallet is already created.
+      if (polled) dismissCircleChallengeUi();
       // Prefer the SCA wallet just created; an EOA wallet from an
       // older client still counts (see selectActiveCircleWallet).
       const created = selectActiveCircleWallet(list);

@@ -15,3 +15,10 @@ import type { CircleSdk } from './circle';
 export async function loadWebCircleSdk(): Promise<CircleSdk | null> {
   return null;
 }
+
+/** No Circle challenge UI exists on a platform that cannot run the
+ *  Web SDK: always a no-op (mirrors dismissCircleChallengeUi in
+ *  circleWebSdk.web.ts so a static import typechecks everywhere). */
+export function dismissCircleChallengeUi(): void {
+  return;
+}

@@ -1472,6 +1472,70 @@ export const AWAIT_WALLET_CREATION_POLL_MS = 10_000;
  *  while the user types), so this only bounds the silent case. */
 export const AWAIT_WALLET_CREATION_TIMEOUT_MS = 300_000;
 
+/** True when an execute error means Circle reported the challenge
+ *  as IN_PROGRESS — still being processed, not failed. The Web SDK
+ *  reports this when the challenge UI closes before Circle's backend
+ *  flips the challenge to COMPLETE: in the 2026-11-30 browser proof
+ *  the PIN was set (security questions + "I agree" done, the later
+ *  Create flow accepted the PIN) yet the result came back
+ *  IN_PROGRESS. Pure, unit-tested. */
+export function isCircleChallengeInProgressError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('IN_PROGRESS');
+}
+
+/** Cap on waiting for the initialize challenge's first wallet to
+ *  appear after PIN setup. Circle creates it ~45s after the
+ *  initialize challenge starts (2026-11-30 proof) — long enough to
+ *  usually catch it, short enough that the user is not left
+ *  spinning; a miss is best-effort, never a PIN failure. */
+export const AWAIT_NEW_WALLET_TIMEOUT_MS = 120_000;
+
+export interface AwaitNewWalletArgs {
+  /** Re-list the user's wallets from the Worker (each call is
+   *  bounded by circleApi's own 15s timeout, so a poll can never
+   *  hang the loop). */
+  listWallets: () => Promise<CircleWallet[]>;
+  /** Wallet ids that already existed before the challenge — the
+   *  new one must not be among them. */
+  beforeIds: ReadonlySet<string>;
+  /** How often to re-list while pending. Defaults to
+   *  AWAIT_WALLET_CREATION_POLL_MS. */
+  pollMs?: number;
+  /** Overall cap. Defaults to AWAIT_NEW_WALLET_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Injectable clock for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Poll the wallet list until a wallet that was not there before
+ * appears, or the cap is hit (returns null — the caller decides
+ * whether that is a failure). Same pattern as awaitWalletCreation
+ * but with no execute promise: for PIN setup, the execute can
+ * resolve COMPLETE while the wallet still lags ~45s behind, so
+ * "execute resolved" must not end the wait. Never throws on a
+ * failed poll — a failed poll is not a verdict.
+ */
+export async function awaitNewWallet(args: AwaitNewWalletArgs): Promise<CircleWallet | null> {
+  const pollMs = args.pollMs ?? AWAIT_WALLET_CREATION_POLL_MS;
+  const timeoutMs = args.timeoutMs ?? AWAIT_NEW_WALLET_TIMEOUT_MS;
+  const sleep = args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const startedAt = Date.now();
+  for (;;) {
+    let list: CircleWallet[] = [];
+    try {
+      list = await args.listWallets();
+    } catch {
+      // A failed poll is not a verdict — keep waiting until the cap.
+      list = [];
+    }
+    const created = list.find((w) => !args.beforeIds.has(w.id));
+    if (created) return created;
+    if (Date.now() - startedAt >= timeoutMs) return null;
+    await sleep(pollMs);
+  }
+}
+
 export interface AwaitWalletCreationArgs {
   /** The execute promise for the createWallet challenge. It settles
    *  when the SDK reports back — or never, on web, when Circle's
@@ -1518,6 +1582,12 @@ export async function awaitWalletCreation(args: AwaitWalletCreationArgs): Promis
       executeSettled = true;
     },
     (e) => {
+      // IN_PROGRESS is not a verdict (see
+      // isCircleChallengeInProgressError): the challenge UI closed
+      // before Circle's backend flipped the challenge to COMPLETE,
+      // so the wallet may still appear. Keep polling until it does
+      // or the cap is hit — the cap still bounds the wait.
+      if (isCircleChallengeInProgressError(e)) return;
       executeError = e;
       executeSettled = true;
     },

@@ -20,6 +20,7 @@ import {
   CIRCLE_USDC_ARC_MAINNET,
   DEFAULT_CIRCLE_AUTH_METHODS,
   WORKER_CHALLENGE_TYPE,
+  awaitNewWallet,
   awaitWalletCreation,
   buildContractExecutionChallengeRequest,
   buildCreateWalletChallengeRequest,
@@ -37,6 +38,7 @@ import {
   getCircleConfig,
   getCircleSdkDeviceId,
   getOrCreateCircleDeviceUserId,
+  isCircleChallengeInProgressError,
   isCircleConfigured,
   isCircleLoginMethodError,
   isCircleScaWallet,
@@ -65,6 +67,14 @@ import {
   type CircleSdk,
   type CircleWallet,
 } from '../circle';
+// The two imports below are NOT duplicates: the first is the .web
+// implementation, the second is the platform-resolved stub (native +
+// Jest). The linter's resolver collapses both paths to the .web file,
+// but Metro/Jest resolve them differently, and both exports must exist.
+// eslint-disable-next-line import/no-duplicates
+import { dismissCircleChallengeUi } from '../circleWebSdk.web';
+// eslint-disable-next-line import/no-duplicates
+import { dismissCircleChallengeUi as dismissCircleChallengeUiStub } from '../circleWebSdk';
 
 jest.mock('@circle-fin/w3s-pw-react-native-sdk', () => ({
   WalletSdk: {
@@ -1139,5 +1149,176 @@ describe('awaitWalletCreation (2026-11-30 — createWallet callback never fires 
       sleep: noSleep,
     });
     expect(created?.id).toBe('new-id');
+  });
+});
+
+describe('isCircleChallengeInProgressError (2026-11-30 — PIN setup falsely reported failure)', () => {
+  it('matches the IN_PROGRESS execute error from both challenge variants', () => {
+    expect(
+      isCircleChallengeInProgressError(
+        new Error('Circle challenge did not complete (status: IN_PROGRESS). No transaction was sent.'),
+      ),
+    ).toBe(true);
+    expect(
+      isCircleChallengeInProgressError(
+        new Error('Circle challenge did not complete (status: IN_PROGRESS). Nothing was signed.'),
+      ),
+    ).toBe(true);
+  });
+
+  it('does not match FAILED or other errors', () => {
+    expect(
+      isCircleChallengeInProgressError(
+        new Error('Circle challenge did not complete (status: FAILED). No transaction was sent.'),
+      ),
+    ).toBe(false);
+    expect(isCircleChallengeInProgressError(new Error('Network error'))).toBe(false);
+    expect(isCircleChallengeInProgressError(null)).toBe(false);
+    expect(isCircleChallengeInProgressError(undefined)).toBe(false);
+  });
+});
+
+describe('awaitWalletCreation — IN_PROGRESS is not a verdict (2026-11-30)', () => {
+  const wallet = (id: string): CircleWallet => ({
+    id,
+    address: '0x3837340b6a0f85fab1ed8a9987e09944330c053e',
+    blockchain: CIRCLE_ARC_MAINNET,
+    state: 'LIVE',
+    accountType: 'SCA',
+  });
+  const noSleep = () => Promise.resolve();
+
+  it('keeps polling when the execute rejects IN_PROGRESS and the wallet appears', async () => {
+    const lists: CircleWallet[][] = [[], [wallet('new-id')]];
+    const listWallets = jest.fn(async () => lists.shift() ?? []);
+    const created = await awaitWalletCreation({
+      execute: Promise.reject(
+        new Error('Circle challenge did not complete (status: IN_PROGRESS). No transaction was sent.'),
+      ),
+      listWallets,
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+    expect(listWallets).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps with could-not-be-confirmed when IN_PROGRESS and no wallet ever appears', async () => {
+    await expect(
+      awaitWalletCreation({
+        execute: Promise.reject(
+          new Error('Circle challenge did not complete (status: IN_PROGRESS). No transaction was sent.'),
+        ),
+        listWallets: async () => [],
+        beforeIds: new Set(),
+        pollMs: 1,
+        timeoutMs: 0,
+        sleep: noSleep,
+      }),
+    ).rejects.toThrow('could not be confirmed');
+  });
+});
+
+describe('awaitNewWallet (2026-11-30 — first wallet lags ~45s behind PIN setup)', () => {
+  const wallet = (id: string): CircleWallet => ({
+    id,
+    address: '0x3837340b6a0f85fab1ed8a9987e09944330c053e',
+    blockchain: CIRCLE_ARC_MAINNET,
+    state: 'LIVE',
+    accountType: 'SCA',
+  });
+  const noSleep = () => Promise.resolve();
+
+  it('returns the wallet as soon as it appears', async () => {
+    const lists: CircleWallet[][] = [[], [wallet('new-id')]];
+    const listWallets = jest.fn(async () => lists.shift() ?? []);
+    const created = await awaitNewWallet({
+      listWallets,
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+    expect(listWallets).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores wallets that already existed before the challenge', async () => {
+    const old = wallet('old-id');
+    const lists: CircleWallet[][] = [[old], [old, wallet('new-id')]];
+    const listWallets = jest.fn(async () => lists.shift() ?? []);
+    const created = await awaitNewWallet({
+      listWallets,
+      beforeIds: new Set(['old-id']),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+  });
+
+  it('returns null at the cap instead of throwing', async () => {
+    const created = await awaitNewWallet({
+      listWallets: async () => [],
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 0,
+      sleep: noSleep,
+    });
+    expect(created).toBeNull();
+  });
+
+  it('a failed poll is not a verdict — keeps waiting until the cap', async () => {
+    const lists: (CircleWallet[] | Error)[] = [new Error('offline'), [wallet('new-id')]];
+    const listWallets = jest.fn(async () => {
+      const next = lists.shift();
+      if (next instanceof Error) throw next;
+      return next ?? [];
+    });
+    const created = await awaitNewWallet({
+      listWallets,
+      beforeIds: new Set(),
+      pollMs: 1,
+      timeoutMs: 60_000,
+      sleep: noSleep,
+    });
+    expect(created?.id).toBe('new-id');
+  });
+});
+
+describe('dismissCircleChallengeUi (2026-11-30 — stuck Circle iframe)', () => {
+  const realDocument = (globalThis as { document?: unknown }).document;
+
+  afterEach(() => {
+    if (realDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = realDocument;
+    }
+  });
+
+  it('removes the sdkIframe when present', () => {
+    const remove = jest.fn();
+    (globalThis as { document?: unknown }).document = {
+      getElementById: jest.fn(() => ({ remove })),
+    };
+    dismissCircleChallengeUi();
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing when there is no iframe and no document', () => {
+    (globalThis as { document?: unknown }).document = {
+      getElementById: jest.fn(() => null),
+    };
+    expect(() => dismissCircleChallengeUi()).not.toThrow();
+    delete (globalThis as { document?: unknown }).document;
+    expect(() => dismissCircleChallengeUi()).not.toThrow();
+  });
+
+  it('the native stub is a no-op', () => {
+    expect(() => dismissCircleChallengeUiStub()).not.toThrow();
+    expect(dismissCircleChallengeUiStub()).toBeUndefined();
   });
 });
