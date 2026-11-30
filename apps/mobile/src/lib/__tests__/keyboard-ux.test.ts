@@ -137,3 +137,27 @@ describe('keyboard UX: Import Token search stays visible', () => {
     expect(text).toContain('activateBtn');
   });
 });
+
+describe('unlock screen: an empty password is never "Wrong password"', () => {
+  // The old bullet placeholder ("••••••••") rendered as 8 dots on web,
+  // visually indistinguishable from a pre-filled 8-character password —
+  // a tap on an empty field read as a wrong-password failure.
+  it('the password field shows a text placeholder, never bullets, and never autofills', () => {
+    const text = src('src/app/unlock.tsx');
+    expect(text).toContain('placeholder="Enter your password"');
+    expect(text).not.toContain('••••••••');
+    expect(text).toContain('autoComplete="off"');
+  });
+
+  it('an empty tap shows its own message and does not count as a failed attempt', () => {
+    const text = src('src/app/unlock.tsx');
+    expect(text).toContain('Enter your password first.');
+    // The empty check runs before the length check and returns
+    // without registerFail, so an empty tap never feeds the lockout.
+    const emptyIdx = text.indexOf('password.length === 0');
+    const failIdx = text.indexOf("registerFail('Wrong password");
+    expect(emptyIdx).toBeGreaterThan(-1);
+    expect(failIdx).toBeGreaterThan(-1);
+    expect(emptyIdx).toBeLessThan(failIdx);
+  });
+});

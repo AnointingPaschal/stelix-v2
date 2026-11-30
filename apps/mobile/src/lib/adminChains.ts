@@ -55,7 +55,7 @@
  * `dexRouter` (null until registered) from the admin row.
  */
 
-import type { ChainConfig, ChainKind } from './chains';
+import { isChainUsable, type ChainConfig, type ChainKind } from './chains';
 
 /** One row of GET /api/chains, as stored in D1 (snake_case). */
 export interface AdminChainRow {
@@ -379,4 +379,69 @@ export function mergeAdminChains(
     }
   }
   return merged;
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * True when any registry field the merge can change differs between two
+ * entries for the same chain. The field list mirrors `overlayBuiltIn`
+ * exactly — every field a remote row can carry — so a no-op sync never
+ * reports a change. `id` differing counts as a change too (a different
+ * chain is never "the same" entry); callers that already matched by id
+ * never hit that branch.
+ */
+export function mergedChainChanged(a: ChainConfig, b: ChainConfig): boolean {
+  return (
+    a.id !== b.id ||
+    a.name !== b.name ||
+    a.chainId !== b.chainId ||
+    a.nativeSymbol !== b.nativeSymbol ||
+    a.nativeDecimals !== b.nativeDecimals ||
+    a.exitStablecoin !== b.exitStablecoin ||
+    a.exitStablecoinLabel !== b.exitStablecoinLabel ||
+    a.exitStablecoinAddress !== b.exitStablecoinAddress ||
+    a.rpcUrl !== b.rpcUrl ||
+    !sameStringArray(a.rpcUrls, b.rpcUrls) ||
+    a.explorerUrl !== b.explorerUrl ||
+    a.vaultContract !== b.vaultContract ||
+    a.dexRouter !== b.dexRouter ||
+    a.tokenFactoryAddress !== b.tokenFactoryAddress ||
+    a.launchpadAddress !== b.launchpadAddress ||
+    a.pairedChainId !== b.pairedChainId ||
+    a.status !== b.status ||
+    a.testnet !== b.testnet ||
+    a.active !== b.active ||
+    a.comingSoon !== b.comingSoon ||
+    a.isDefault !== b.isDefault
+  );
+}
+
+/**
+ * Same-id registry refresh for the active chain (see
+ * store/AppContext.tsx applySyncData): the merged entry for the chain
+ * the user is already on, when — and only when — a meaningful registry
+ * field actually changed. Returns null when the id is not in the list,
+ * when nothing changed, or when the merged entry is not usable (a
+ * deleted / disabled / coming-soon chain is left to the caller's
+ * fallback, never silently re-pointed to).
+ *
+ * Why this exists: the active chain starts as the static built-in
+ * (DEFAULT_CHAIN), whose vaultContract is null; a vault registered in
+ * Contract Studio only reaches the app through the merged registry.
+ * Without this re-point the token detail kept reading the stale
+ * built-in and reported "Locking is not available on this chain yet"
+ * on a chain whose vault was live. The re-point is same-id only, so
+ * it never switches the user's chain, and the live-refresh effect in
+ * AppContext keys on chain.id — a same-id refresh never re-triggers
+ * a balance refresh. Gating on a real change matters: applySyncData
+ * runs on every poll, and an unconditional setChainState would mint a
+ * new chain object (and re-render every consumer) on each one.
+ */
+export function resolveSameIdChainRefresh(current: ChainConfig, visible: ChainConfig[]): ChainConfig | null {
+  const merged = visible.find((c) => c.id === current.id);
+  if (!merged || !isChainUsable(merged)) return null;
+  return mergedChainChanged(current, merged) ? merged : null;
 }

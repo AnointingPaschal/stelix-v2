@@ -129,6 +129,16 @@ export default function Unlock() {
 
   async function unlockWithPassword() {
     if (lockedOut) return;
+    if (password.length === 0) {
+      // An empty tap is not a failed attempt — there was nothing to
+      // check — so it neither counts toward the lockout nor says
+      // "Wrong password". The old placeholder was eight bullet
+      // characters, which looked exactly like a pre-filled
+      // 8-character password on web, so a tap on an empty field read
+      // as a wrong-password failure.
+      setError('Enter your password first.');
+      return;
+    }
     if (password.length < 8) {
       registerFail('Wrong password — enter your session password to access your wallet.');
       return;
@@ -172,8 +182,9 @@ export default function Unlock() {
         <TextInput
           style={styles.input}
           secureTextEntry
-          placeholder="••••••••"
+          placeholder="Enter your password"
           placeholderTextColor={COLORS.textMuted}
+          autoComplete="off"
           value={password}
           onChangeText={(v) => {
             setPassword(v);

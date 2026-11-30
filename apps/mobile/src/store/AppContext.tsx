@@ -10,7 +10,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState as RNAppState } from 'react-native';
 import { ACTIVE_CHAINS, CHAINS, DEFAULT_CHAIN, VAULT_NOT_DEPLOYED_MESSAGE, isChainUsable, type ChainConfig } from '../lib/chains';
-import { mergeAdminChains } from '../lib/adminChains';
+import { mergeAdminChains, resolveSameIdChainRefresh } from '../lib/adminChains';
 import {
   ADMIN_POLL_INTERVAL_MS,
   resolveModeChange,
@@ -402,15 +402,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (decision.chain) {
       setChainState(decision.chain);
     } else {
+      // Same-id refresh: the merged registry may carry new values for
+      // the chain the user is already on — a vault registered in
+      // Contract Studio, a new RPC, a renamed chain — while the mode
+      // and the chain id stay the same. The active chain started as
+      // the static built-in (whose vaultContract is null), and no path
+      // ever re-pointed it to the merged entry, so the token detail
+      // kept reading the stale built-in and reported "Locking is not
+      // available on this chain yet" on a chain whose vault was live.
+      // The refresh only fires when a meaningful field actually
+      // changed, so a no-op sync never mints a new chain object; and
+      // it is same-id only, so it never switches the user's chain and
+      // never re-triggers the live refresh (that effect keys on
+      // chain.id).
+      const current = chainRef.current;
+      const refreshed = resolveSameIdChainRefresh(current, visible);
+      if (refreshed) setChainState(refreshed);
       // If the chain the user is on was deleted, disabled, or marked
       // coming-soon, move them to the default chain instead of
       // leaving them on a dead chain. A coming-soon chain is never a
       // fallback target either — the fallback is always a usable
       // chain (Arc Mainnet, the default, when nothing else fits).
-      const current = chainRef.current;
-      if (!visible.some((c) => c.id === current.id && isChainUsable(c))) {
+      // (A refreshed entry is usable by construction, so this check
+      // reads the same id either way.)
+      const effective = refreshed ?? current;
+      if (!visible.some((c) => c.id === effective.id && isChainUsable(c))) {
         const fallback = visible.find((c) => c.isDefault && isChainUsable(c)) ?? visible.find(isChainUsable) ?? DEFAULT_CHAIN;
-        if (fallback.id !== current.id) setChainState(fallback);
+        if (fallback.id !== effective.id) setChainState(fallback);
       }
     }
   }, [maybeShowUpdate]);
@@ -463,10 +481,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastMergedRef.current = merged;
         const visible = filterChainsByMode(merged, networkModeRef.current);
         setAvailableChains(visible);
+        // Same-id refresh as in applySyncData above: re-point the
+        // active chain to its merged entry when a registry field
+        // changed, so the token detail never reads a stale built-in.
         const current = chainRef.current;
-        if (!visible.some((c) => c.id === current.id && isChainUsable(c))) {
+        const refreshed = resolveSameIdChainRefresh(current, visible);
+        if (refreshed) setChainState(refreshed);
+        const effective = refreshed ?? current;
+        if (!visible.some((c) => c.id === effective.id && isChainUsable(c))) {
           const fallback = visible.find((c) => c.isDefault && isChainUsable(c)) ?? visible.find(isChainUsable) ?? DEFAULT_CHAIN;
-          if (fallback.id !== current.id) setChainState(fallback);
+          if (fallback.id !== effective.id) setChainState(fallback);
         }
       }
     } catch {

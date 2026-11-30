@@ -8,6 +8,8 @@ import {
   clearAdminChainsCache,
   fetchAdminChains,
   mergeAdminChains,
+  mergedChainChanged,
+  resolveSameIdChainRefresh,
   type AdminChainRow,
 } from '../adminChains';
 
@@ -278,5 +280,73 @@ describe('fetchAdminChains', () => {
     clearAdminChainsCache();
     mockFetch({ nope: [] });
     expect(await fetchAdminChains()).toBeNull();
+  });
+});
+
+describe('mergedChainChanged + resolveSameIdChainRefresh', () => {
+  // The Arc Mainnet vault registered in Contract Studio: the exact
+  // case that was broken — the active chain started as the static
+  // built-in (vaultContract null) and no path ever re-pointed it to
+  // the merged entry, so the token detail reported "Locking is not
+  // available on this chain yet" on a chain whose vault was live.
+  const ARC_VAULT = '0x875C3d3CA3c8E14D293b795225fDd3d6117f4C86';
+  const arcRow = (over: Partial<AdminChainRow> = {}) =>
+    row({
+      id: 'arc-mainnet',
+      name: 'Arc',
+      chain_id: 5042,
+      rpc_urls: 'https://rpc.mainnet.arc.io',
+      explorer_url: 'https://explorer.arc.io',
+      native_token: 'USDC',
+      native_decimals: 6,
+      stablecoin: 'USDC',
+      stablecoin_address: '0x3600000000000000000000000000000000000000',
+      status: 'live',
+      is_testnet: 0,
+      active: 1,
+      vault_address: ARC_VAULT,
+      dex_router: '',
+      ...over,
+    });
+
+  it('built-in arc-mainnet starts with no vault; the merge carries the registered vault', () => {
+    const builtIn = CHAINS.find((c) => c.id === 'arc-mainnet');
+    expect(builtIn?.vaultContract).toBeNull();
+    const merged = mergeAdminChains(CHAINS, [arcRow()]);
+    expect(merged.find((c) => c.id === 'arc-mainnet')?.vaultContract).toBe(ARC_VAULT);
+  });
+
+  it('mergedChainChanged: identical entries report no change; a registered vault reports a change', () => {
+    const merged = mergeAdminChains(CHAINS, [arcRow()]);
+    const arc = merged.find((c) => c.id === 'arc-mainnet')!;
+    expect(mergedChainChanged(arc, arc)).toBe(false);
+    expect(mergedChainChanged(arc, { ...arc })).toBe(false);
+    const builtIn = CHAINS.find((c) => c.id === 'arc-mainnet')!;
+    expect(mergedChainChanged(builtIn, arc)).toBe(true);
+    expect(mergedChainChanged(arc, { ...arc, name: 'Arc Network' })).toBe(true);
+    expect(mergedChainChanged(arc, { ...arc, rpcUrls: [...arc.rpcUrls, 'https://rpc2.mainnet.arc.io'] })).toBe(true);
+    expect(mergedChainChanged(arc, { ...arc, dexRouter: '0x53BF6B0684Ec7eF91e1387Da3D1a1769bC5A6F77' })).toBe(true);
+  });
+
+  it('resolveSameIdChainRefresh: re-points the stale built-in to the merged entry with the vault, same id', () => {
+    const builtIn = CHAINS.find((c) => c.id === 'arc-mainnet')!;
+    const merged = mergeAdminChains(CHAINS, [arcRow()]);
+    const refreshed = resolveSameIdChainRefresh(builtIn, merged);
+    expect(refreshed).not.toBeNull();
+    expect(refreshed?.id).toBe('arc-mainnet');
+    expect(refreshed?.vaultContract).toBe(ARC_VAULT);
+  });
+
+  it('resolveSameIdChainRefresh: null when nothing changed, when the id is absent, or when the merged entry is not usable', () => {
+    const merged = mergeAdminChains(CHAINS, [arcRow()]);
+    const arc = merged.find((c) => c.id === 'arc-mainnet')!;
+    expect(resolveSameIdChainRefresh(arc, merged)).toBeNull();
+    const bnb = CHAINS.find((c) => c.id === 'bnb')!;
+    expect(resolveSameIdChainRefresh(bnb, merged.filter((c) => c.id !== 'bnb'))).toBeNull();
+    // A merged entry marked coming-soon is left to the caller's
+    // fallback, never silently re-pointed to.
+    const comingSoon = mergeAdminChains(CHAINS, [arcRow({ coming_soon: 1 })]);
+    const builtIn = CHAINS.find((c) => c.id === 'arc-mainnet')!;
+    expect(resolveSameIdChainRefresh(builtIn, comingSoon)).toBeNull();
   });
 });
