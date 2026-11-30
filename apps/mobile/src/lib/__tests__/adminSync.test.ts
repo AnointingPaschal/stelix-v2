@@ -21,6 +21,7 @@ import {
   maintenanceBlocksSigning,
   parseAdminSync,
   parseHistorySettings,
+  parseRpcNodes,
   pickChainForMode,
   resolveEffectiveFees,
   visibleAnnouncements,
@@ -529,5 +530,45 @@ describe('network mode (admin testnet/mainnet switch)', () => {
       chains: merged, currentChain: arc,
     });
     expect(d).toEqual({ deferred: false, chain: null, notice: null });
+  });
+});
+
+describe('parseRpcNodes', () => {
+  it('keeps valid enabled nodes in the order served', () => {
+    const nodes = parseRpcNodes({
+      rpcNodes: [
+        { chainId: 'bnb', url: 'https://node-a.example', label: 'Ankr', enabled: true, sortOrder: 0 },
+        { chainId: 'bnb', url: 'https://node-b.example', label: null, enabled: true, sortOrder: 1 },
+        { chainId: 'arc-mainnet', url: 'https://node-arc.example', label: null, enabled: true, sortOrder: 0 },
+      ],
+    });
+    expect(nodes).toHaveLength(3);
+    expect(nodes[0]).toEqual({ chainId: 'bnb', url: 'https://node-a.example', label: 'Ankr', enabled: true });
+    expect(nodes[1].label).toBeNull();
+  });
+
+  it('drops disabled nodes and bad entries, and returns [] when the field is missing', () => {
+    expect(
+      parseRpcNodes({
+        rpcNodes: [
+          { chainId: 'bnb', url: 'https://off.example', label: null, enabled: false },
+          { chainId: 'BNB', url: 'https://bad-chain.example', enabled: true },
+          { chainId: 'bnb', url: 'not a url', enabled: true },
+          { chainId: 'bnb', url: 'https://good.example', enabled: true },
+          'junk',
+        ],
+      }),
+    ).toEqual([{ chainId: 'bnb', url: 'https://good.example', label: null, enabled: true }]);
+    expect(parseRpcNodes({})).toEqual([]);
+    expect(parseRpcNodes(null)).toEqual([]);
+  });
+
+  it('parseAdminSync carries the nodes through (and defaults to [] on an older payload)', () => {
+    expect(parseAdminSync(syncBody())?.rpcNodes).toEqual([]);
+    const withNodes = parseAdminSync(
+      syncBody({ rpcNodes: [{ chainId: 'bnb', url: 'https://node-a.example', label: null, enabled: true, sortOrder: 0 }] }),
+    );
+    expect(withNodes?.rpcNodes).toHaveLength(1);
+    expect(withNodes?.rpcNodes[0].url).toBe('https://node-a.example');
   });
 });

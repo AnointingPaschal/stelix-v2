@@ -33,6 +33,7 @@ import {
   type HistorySettings,
   type MaintenanceState,
   type NetworkMode,
+  type RpcNodeEntry,
 } from '../lib/adminSync';
 import { balanceCacheKey, defaultRowsForChain, fetchBalances, instantTokensForChain, loadBalanceCache, loadImportedTokens, migrateImportedTokensForWallet, rowsBelongToChain, saveBalanceCache, type TokenBalance } from '../lib/balances';
 import { CIRCLE_ARC_GATE_OFF, CIRCLE_USYC_YIELD_GATE_OFF, type CircleArcGate, type CircleUsycYieldGate } from '../lib/circleTokens';
@@ -269,6 +270,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminTokens, setAdminTokens] = useState<AdminTokenEntry[]>([]);
   const [adminTokensSynced, setAdminTokensSynced] = useState(false);
   const [historySettings, setHistorySettings] = useState<HistorySettings>(DEFAULT_HISTORY_SETTINGS);
+  // Admin-managed RPC nodes (RPC Nodes page, served in /api/sync).
+  // The list is saved with the last-good sync payload on-device, so
+  // the wallet keeps using its nodes while the admin API is down.
+  const [rpcNodes, setRpcNodes] = useState<RpcNodeEntry[]>([]);
   const [circleArc, setCircleArc] = useState<CircleArcGate>(CIRCLE_ARC_GATE_OFF);
   const [circleUsycYield, setCircleUsycYield] = useState<CircleUsycYieldGate>(CIRCLE_USYC_YIELD_GATE_OFF);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(MAINTENANCE_OFF);
@@ -364,6 +369,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // fields already fell back to defaults in the sync parser, so an
     // older payload can never blank the screen.
     setHistorySettings(data.history ?? DEFAULT_HISTORY_SETTINGS);
+    // Admin RPC nodes (RPC Nodes page): tried first for on-chain
+    // history, in the order the admin set them. Missing in an older
+    // payload parses as an empty list — the built-in RPCs apply.
+    setRpcNodes(data.rpcNodes ?? []);
     // ARC gate (Circle tokens): missing fields already fell back to
     // OFF in the sync parser, so an older payload never lists ARC.
     setCircleArc(data.circleArc ?? CIRCLE_ARC_GATE_OFF);
@@ -713,6 +722,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const res = await fetchHistory(chain.id, chainAddress, {
         tokenAddresses,
         historySettings,
+        rpcNodes,
         forceRefresh,
       });
       // Same stale-refresh guard as refreshBalances (see above).
@@ -723,7 +733,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       setHistoryError(e instanceof Error ? e.message : String(e));
     }
-  }, [chainAddress, chain.id, address, tokens, historySettings]);
+  }, [chainAddress, chain.id, address, tokens, historySettings, rpcNodes]);
 
   const refreshAll = useCallback(async () => {
     // Pull-to-refresh refreshes balances/locks/history AND the admin
@@ -977,6 +987,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setHistoryError(null);
     setHistoryNotice(null);
     setHistorySettings(DEFAULT_HISTORY_SETTINGS);
+    setRpcNodes([]);
     setCircleArc(CIRCLE_ARC_GATE_OFF);
     setCircleUsycYield(CIRCLE_USYC_YIELD_GATE_OFF);
   }, []);

@@ -371,7 +371,8 @@ export default function Chains() {
           These settings reach the wallet on its next sync (within ~45s). The SMC DAO wallet is the source
           wallet for the wallet&apos;s &ldquo;Top SMC DAO tokens&rdquo; Discover tab — leave it blank and the tab
           shows an empty state. The RPC endpoint is what the wallet uses to fetch on-chain transactions for
-          History — leave it blank and the wallet uses its default public RPC.
+          History — leave it blank and the wallet uses its default public RPC. For a different node per chain,
+          with failover when one fails, use the RPC Nodes page instead — per-chain nodes are tried first.
         </p>
         <label>SMC DAO wallet address (0x — blank = not set)</label>
         <input value={smcWallet} onChange={(e) => setSmcWallet(e.target.value)} placeholder="0x… (blank = not set)" />

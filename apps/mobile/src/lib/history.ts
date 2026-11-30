@@ -508,33 +508,43 @@ interface RpcLog {
   topics: string[];
 }
 
-/** Single JSON-RPC call. Throws an Error whose message carries the
- *  node's error code (e.g. -32005 limit exceeded) when it fails.
- *  30s abort: the log scan walks up to 100 pages over slow mobile
- *  links, and a 15s abort killed the whole scan on a single slow
- *  batch (2026-11-29) — History showed an empty error screen on a
- *  wallet with real on-chain activity. */
-async function rpcCall(rpcUrl: string, method: string, params: unknown[]): Promise<unknown> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 30_000);
-  try {
-    const res = await fetch(rpcUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`RPC returned HTTP ${res.status}.`);
-    const json = await res.json();
-    if (json?.error) {
-      const code = typeof json.error.code === 'number' ? json.error.code : '?';
-      throw new Error(`RPC ${method} failed (${code}): ${json.error.message ?? 'unknown error'}`);
+/** Single JSON-RPC call, tried against each endpoint in `rpcUrls` in
+ *  order until one answers — the admin-managed nodes are the failover
+ *  list (see resolveHistoryRpcUrls), so one dead or refusing node
+ *  never kills the whole scan. Throws an Error whose message carries
+ *  the LAST node's error code (e.g. -32005 limit exceeded) when every
+ *  endpoint fails. 30s abort per endpoint: the log scan walks up to
+ *  100 pages over slow mobile links, and a 15s abort killed the whole
+ *  scan on a single slow batch (2026-11-29) — History showed an empty
+ *  error screen on a wallet with real on-chain activity. */
+async function rpcCall(rpcUrls: string | string[], method: string, params: unknown[]): Promise<unknown> {
+  const urls = (Array.isArray(rpcUrls) ? rpcUrls : [rpcUrls]).filter((u) => typeof u === 'string' && u !== '');
+  let lastError: unknown = null;
+  for (const rpcUrl of urls.length > 0 ? urls : ['']) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 30_000);
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`RPC returned HTTP ${res.status}.`);
+      const json = await res.json();
+      if (json?.error) {
+        const code = typeof json.error.code === 'number' ? json.error.code : '?';
+        throw new Error(`RPC ${method} failed (${code}): ${json.error.message ?? 'unknown error'}`);
+      }
+      if (!('result' in (json ?? {}))) throw new Error(`RPC ${method} returned no result.`);
+      return json.result;
+    } catch (e) {
+      lastError = e;
+    } finally {
+      clearTimeout(t);
     }
-    if (!('result' in (json ?? {}))) throw new Error(`RPC ${method} returned no result.`);
-    return json.result;
-  } finally {
-    clearTimeout(t);
   }
+  throw lastError instanceof Error ? lastError : new Error(`RPC ${method} failed.`);
 }
 
 function isRpcLimitError(e: unknown): boolean {
@@ -586,11 +596,10 @@ interface TokenMeta {
 
 /** symbol()/decimals() for one token contract, read on-chain.
  *  Falls back to DexScreener for the symbol and 18 decimals so one
- *  unreadable contract never kills the whole scan. `rpcUrl` is the
- *  admin-set History RPC endpoint when one is configured, else the
- *  chain's default public RPC. */
-async function fetchTokenMeta(chain: ChainConfig, tokenAddress: string, rpcUrl?: string): Promise<TokenMeta> {
-  const rpc = rpcUrl ?? chain.rpcUrl;
+ *  unreadable contract never kills the whole scan. `rpcUrls` is the
+ *  ordered failover list for the scan (see resolveHistoryRpcUrls). */
+async function fetchTokenMeta(chain: ChainConfig, tokenAddress: string, rpcUrls?: string[]): Promise<TokenMeta> {
+  const rpc = rpcUrls ?? [chain.rpcUrl];
   const fallbackSymbol = `${tokenAddress.slice(0, 6)}…${tokenAddress.slice(-4)}`;
   let symbol: string | null = null;
   let decimals: number | null = null;
@@ -619,12 +628,12 @@ async function fetchBlockTimeMs(
   chain: ChainConfig,
   blockNumberHex: string,
   cache: Map<string, number>,
-  rpcUrl?: string,
+  rpcUrls?: string[],
 ): Promise<number> {
   const cached = cache.get(blockNumberHex);
   if (cached !== undefined) return cached;
   try {
-    const block = (await rpcCall(rpcUrl ?? chain.rpcUrl, 'eth_getBlockByNumber', [blockNumberHex, false])) as {
+    const block = (await rpcCall(rpcUrls ?? [chain.rpcUrl], 'eth_getBlockByNumber', [blockNumberHex, false])) as {
       timestamp?: string;
     } | null;
     const ms = block?.timestamp ? parseInt(block.timestamp, 16) * 1000 : 0;
@@ -645,21 +654,43 @@ function topicAddress(topic: string): string {
  *  newest first. `tokenAddresses` is retained so existing callers
  *  keep compiling, but the scan no longer filters by it — the
  *  wallet-centric topic filter finds transfers of tokens the caller
- *  never named (burned, sold-out, never imported). `rpcUrl` replaces
- *  the chain's default public RPC — it is the admin-set History
- *  endpoint when one is configured. Only token transfers are visible
- *  this way — native coin sends leave no log. Throws when the RPC
- *  refuses log queries, so the caller can report the failure instead
- *  of showing an empty list as if it were fact. */
+ *  never named (burned, sold-out, never imported). `rpcUrls` is the
+ *  ordered failover list (admin nodes first — see
+ *  resolveHistoryRpcUrls); every call tries each endpoint in order
+ *  until one answers. Only token transfers are visible this way —
+ *  native coin sends leave no log. Throws when every RPC refuses log
+ *  queries, so the caller can report the failure instead of showing
+ *  an empty list as if it were fact. */
 export async function fetchRpcLogHistory(
   chain: ChainConfig,
   address: string,
-  opts?: { tokenAddresses?: string[]; maxTxs?: number; rpcUrl?: string },
+  opts?: {
+    tokenAddresses?: string[];
+    maxTxs?: number;
+    /** Legacy single endpoint (Chain Manager). Prefer `rpcUrls`. */
+    rpcUrl?: string;
+    /** Ordered failover list (admin nodes first — see
+     *  resolveHistoryRpcUrls). Defaults to the chain's built-in RPCs. */
+    rpcUrls?: string[];
+    /** Incremental scan: only blocks at or above this block are
+     *  scanned (the caller already holds everything older in its
+     *  on-device cache). The walk stops at this block instead of
+     *  walking the whole 500,000-block budget every time. */
+    sinceBlock?: number;
+  },
 ): Promise<TxRecord[]> {
-  const rpcUrl = opts?.rpcUrl ?? chain.rpcUrl;
+  const rpcUrls =
+    opts?.rpcUrls && opts.rpcUrls.length > 0
+      ? opts.rpcUrls
+      : opts?.rpcUrl
+        ? [opts.rpcUrl]
+        : chain.rpcUrls && chain.rpcUrls.length > 0
+          ? chain.rpcUrls
+          : [chain.rpcUrl];
+  const sinceBlock = opts?.sinceBlock !== undefined && Number.isFinite(opts.sinceBlock) ? Math.max(0, Math.trunc(opts.sinceBlock)) : undefined;
   const me = address.toLowerCase();
   const meTopic = padTopicAddress(address);
-  const latestHex = (await rpcCall(rpcUrl, 'eth_blockNumber', [])) as string;
+  const latestHex = (await rpcCall(rpcUrls, 'eth_blockNumber', [])) as string;
   let toBlock = parseInt(latestHex, 16);
   if (!Number.isFinite(toBlock) || toBlock <= 0) throw new Error('RPC returned no latest block.');
   const maxTxs = opts?.maxTxs ?? 50;
@@ -669,14 +700,14 @@ export async function fetchRpcLogHistory(
   const timeCache = new Map<string, number>();
   let pageSize = RPC_LOG_PAGE_BLOCKS;
   let pages = 0;
-  while (out.length < maxTxs && pages < RPC_LOG_MAX_PAGES && toBlock > 0) {
+  while (out.length < maxTxs && pages < RPC_LOG_MAX_PAGES && toBlock > 0 && (sinceBlock === undefined || toBlock >= sinceBlock)) {
     // One batch of pages, newest first, fetched concurrently. The
     // batch is recomputed from toBlock after a halved page size, so
     // a limit error never skips a range — it just re-scans it finer.
     const batch: { fromBlock: number; toBlock: number }[] = [];
     let cursor = toBlock;
-    for (let i = 0; i < RPC_LOG_PAGE_BATCH && pages + batch.length < RPC_LOG_MAX_PAGES && cursor > 0; i++) {
-      const fromBlock = Math.max(0, cursor - pageSize + 1);
+    for (let i = 0; i < RPC_LOG_PAGE_BATCH && pages + batch.length < RPC_LOG_MAX_PAGES && cursor > 0 && (sinceBlock === undefined || cursor >= sinceBlock); i++) {
+      const fromBlock = Math.max(sinceBlock ?? 0, cursor - pageSize + 1);
       batch.push({ fromBlock, toBlock: cursor });
       cursor = fromBlock - 1;
     }
@@ -702,8 +733,8 @@ export async function fetchRpcLogHistory(
           // self-transfer (from == to == me) matches both and is
           // deduped below by tx hash + log index.
           const [fromLogs, toLogs] = await Promise.all([
-            rpcCall(rpcUrl, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, meTopic] }]),
-            rpcCall(rpcUrl, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, null, meTopic] }]),
+            rpcCall(rpcUrls, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, meTopic] }]),
+            rpcCall(rpcUrls, 'eth_getLogs', [{ ...range, topics: [TRANSFER_TOPIC, null, meTopic] }]),
           ]);
           return [
             ...(Array.isArray(fromLogs) ? (fromLogs as RpcLog[]) : []),
@@ -746,7 +777,7 @@ export async function fetchRpcLogHistory(
         const tokenAddress = (log.address ?? '').toLowerCase();
         let meta = metaCache.get(tokenAddress);
         if (!meta) {
-          meta = await fetchTokenMeta(chain, tokenAddress, rpcUrl);
+          meta = await fetchTokenMeta(chain, tokenAddress, rpcUrls);
           metaCache.set(tokenAddress, meta);
         }
         let value = 0n;
@@ -757,7 +788,7 @@ export async function fetchRpcLogHistory(
         }
         const amount = Number(value) / 10 ** meta.decimals;
         if (!Number.isFinite(amount)) continue;
-        const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache, rpcUrl);
+        const at = await fetchBlockTimeMs(chain, log.blockNumber, timeCache, rpcUrls);
         const kind: TxKind = from === me ? 'sent' : 'received';
         const rec: TxRecord = {
           id: dedupeKey,
@@ -800,6 +831,62 @@ export async function fetchRpcLogHistory(
 
 /** Fresh for this long; older entries trigger a fresh fetch. */
 export const HISTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Blocks re-scanned below the newest cached row on an incremental
+ *  fetch (see fetchHistory): a small overlap so a late-arriving or
+ *  re-orged row at the boundary is not missed. 100 blocks is ~5 min
+ *  on BNB (3s blocks), ~50s on Arc. */
+export const HISTORY_INCREMENTAL_OVERLAP_BLOCKS = 100;
+
+/** On-chain rows are cached at most this many per chain + wallet, so
+ *  the merged cache (old rows + newly fetched rows) cannot grow
+ *  without bound on a wallet with years of activity. */
+export const HISTORY_CACHE_MAX_ROWS = 200;
+
+/**
+ * The RPC endpoints the history scan tries, in order, for one chain.
+ * Admin-managed nodes for the chain come first (the order the admin
+ * set them in), then the legacy single History RPC endpoint from the
+ * Chain Manager, then the chain's built-in public RPCs. Duplicates
+ * are dropped. When every node fails, the scan reports the failure
+ * instead of silently showing an empty list.
+ */
+export function resolveHistoryRpcUrls(
+  chain: ChainConfig,
+  settings: HistorySettings,
+  adminNodes?: { chainId: string; url: string; enabled: boolean }[] | null,
+): string[] {
+  const out: string[] = [];
+  const push = (url: string | null | undefined) => {
+    if (typeof url !== 'string') return;
+    const trimmed = url.trim();
+    if (trimmed !== '' && !out.includes(trimmed)) out.push(trimmed);
+  };
+  for (const n of adminNodes ?? []) {
+    if (n.chainId === chain.id && n.enabled) push(n.url);
+  }
+  push(settings.rpcEndpoint);
+  for (const u of chain.rpcUrls ?? []) push(u);
+  push(chain.rpcUrl);
+  return out;
+}
+
+/** Merge a previously cached on-chain list with newly fetched rows
+ *  (incremental fetch): rows are deduped by id (tx hash + log index),
+ *  newest first, capped so the on-device cache stays bounded. A fresh
+ *  row for a hash already cached wins — it carries the newer data. */
+export function mergeOnChainRows(cached: TxRecord[], fresh: TxRecord[]): TxRecord[] {
+  const seen = new Set<string>();
+  const merged: TxRecord[] = [];
+  for (const row of [...fresh, ...cached]) {
+    const key = row.id || row.hash;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  merged.sort((a, b) => b.at - a.at);
+  return merged.slice(0, HISTORY_CACHE_MAX_ROWS);
+}
 
 const HISTORY_CACHE_KEY_PREFIX = 'stelix_history_cache_v1';
 
@@ -874,6 +961,9 @@ export async function fetchHistory(
     tokenAddresses?: string[];
     /** Admin History controls from /api/sync; defaults when absent. */
     historySettings?: HistorySettings | null;
+    /** Admin-managed RPC nodes from /api/sync (parsed by
+     *  parseRpcNodes in adminSync.ts); tried first for the log scan. */
+    rpcNodes?: { chainId: string; url: string; enabled: boolean }[] | null;
     /** Explicit refresh (pull-to-refresh): bypass a fresh cache. */
     forceRefresh?: boolean;
     /** Injected clock for tests. */
@@ -922,11 +1012,15 @@ export async function fetchHistory(
   // Cache (admin toggle): a fresh on-device copy answers without a
   // network call; a stale copy is kept as the fallback below when a
   // fresh fetch fails. Pull-to-refresh bypasses a fresh copy.
+  // The cache is read even on a forced refresh: the copy is then not
+  // USED as fresh, but its newest block tells the incremental scan
+  // where to start (see sinceBlock below), so a refresh only fetches
+  // transactions the phone does not already hold.
   let cached: CachedOnChainHistory | null = null;
   let cachedFresh = false;
-  if (settings.cacheEnabled && !opts?.forceRefresh) {
+  if (settings.cacheEnabled) {
     cached = await readCachedOnChainHistory(chain.id, address);
-    cachedFresh = cached !== null && now - cached.savedAt < HISTORY_CACHE_TTL_MS;
+    cachedFresh = !opts?.forceRefresh && cached !== null && now - cached.savedAt < HISTORY_CACHE_TTL_MS;
   }
   if (cachedFresh && cached) {
     return {
@@ -939,6 +1033,14 @@ export async function fetchHistory(
       updatedAt: startedAt,
     };
   }
+  // Incremental scan start: the newest block already held on-device,
+  // minus a small overlap (see HISTORY_INCREMENTAL_OVERLAP_BLOCKS).
+  // Undefined when nothing is cached — the scan then walks the full
+  // budget as before.
+  const cachedNewestBlock = cached
+    ? cached.txs.reduce((max, t) => Math.max(max, t.blockNumber ?? 0), 0)
+    : 0;
+  const sinceBlock = cachedNewestBlock > 0 ? Math.max(0, cachedNewestBlock - HISTORY_INCREMENTAL_OVERLAP_BLOCKS) : undefined;
   const saveCache = async (txs: TxRecord[]): Promise<void> => {
     if (settings.cacheEnabled) await saveCachedOnChainHistory(chain.id, address, txs, now);
   };
@@ -1090,19 +1192,29 @@ export async function fetchHistory(
   // transfers only, for ANY token the wallet sent or received — the
   // scan is wallet-centric (topic-filtered by the wallet address),
   // so a transfer of a burned, sold-out or never-imported token is
-  // visible too, never invented, never key-gated. The admin-set
-  // History endpoint, when one is configured, replaces the chain's
-  // default public RPC for this scan (and only for this scan — the
-  // explorer sources above are untouched).
+  // visible too, never invented, never key-gated. The endpoints are
+  // the admin-managed nodes for this chain first, then the legacy
+  // History endpoint, then the chain's built-in public RPCs — each
+  // call tries them in order until one answers (see
+  // resolveHistoryRpcUrls). The scan is INCREMENTAL when the phone
+  // already holds history: it only fetches blocks at or above
+  // sinceBlock and merges the new rows into the cached list, so the
+  // node is not re-asked for transactions already on the phone.
   // When Blockscout already failed, this scan is only a partial view
   // (native-asset moves leave no log), so the note stays.
   try {
-    const txs = await fetchRpcLogHistory(chain, address, {
+    const rpcUrls = resolveHistoryRpcUrls(chain, settings, opts?.rpcNodes);
+    const fresh = await fetchRpcLogHistory(chain, address, {
       tokenAddresses: opts?.tokenAddresses,
-      rpcUrl: settings.rpcEndpoint ?? undefined,
+      rpcUrls,
+      sinceBlock,
     });
-    await saveCache(txs);
-    return { chain, address, txs: mergeHistoryTxs(local, txs), status: 'ok', error: null, notice: blockscoutFailed ? partialNote : null, updatedAt: Date.now() };
+    // Incremental merge: new rows on top of the cached list (or the
+    // fresh list alone when nothing was cached). The merged list is
+    // what gets saved, so the next load starts from its newest block.
+    const merged = cached ? mergeOnChainRows(cached.txs, fresh) : fresh;
+    await saveCache(merged);
+    return { chain, address, txs: mergeHistoryTxs(local, merged), status: 'ok', error: null, notice: blockscoutFailed ? partialNote : null, updatedAt: Date.now() };
   } catch {
     // Every source failed; the plain error below is what the user sees.
   }

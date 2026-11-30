@@ -7,6 +7,7 @@ import ContractStudio from './pages/ContractStudio'
 import DeployPresets from './pages/DeployPresets'
 import Multisig from './pages/Multisig'
 import Chains from './pages/Chains'
+import Nodes from './pages/Nodes'
 import Tokens from './pages/Tokens'
 import Keeper from './pages/Keeper'
 import Fees from './pages/Fees'
@@ -33,6 +34,7 @@ export default function App() {
       <Route path="/multisig" element={<Multisig />} />
       <Route path="/launchpad" element={<Launchpad />} />
       <Route path="/chains" element={<Chains />} />
+      <Route path="/nodes" element={<Nodes />} />
       <Route path="/tokens" element={<Tokens />} />
       <Route path="/keeper" element={<Keeper />} />
       <Route path="/fees" element={<Fees />} />

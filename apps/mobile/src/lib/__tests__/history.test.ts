@@ -1,7 +1,7 @@
 /** History dust/spam filter + keyless Blockscout history for Arc. */
 import * as fs from 'fs';
 import * as path from 'path';
-import { EXPLORER_API_KEY_STORAGE_KEY, fetchHistory, fetchRpcLogHistory, filterHistory, getExplorerApiKeyAsync, HISTORY_CACHE_TTL_MS, historyRowStatus, isDustOrSpam, localTxToTxRecord, mergeHistoryTxs, resolveHistorySettings, type TxRecord } from '../history';
+import { EXPLORER_API_KEY_STORAGE_KEY, fetchHistory, fetchRpcLogHistory, filterHistory, getExplorerApiKeyAsync, HISTORY_CACHE_TTL_MS, HISTORY_INCREMENTAL_OVERLAP_BLOCKS, historyRowStatus, isDustOrSpam, localTxToTxRecord, mergeHistoryTxs, mergeOnChainRows, readCachedOnChainHistory, resolveHistoryRpcUrls, resolveHistorySettings, type TxRecord } from '../history';
 import { clearAllLocalHistory, recordLocalTx, type LocalTxRecord, type NewLocalTx } from '../localHistory';
 import { kvDelete, kvSet } from '../storage';
 import { getChain } from '../chains';
@@ -912,5 +912,193 @@ describe('History screen row states (source checks — Jest is node-only)', () =
     expect(detail).toContain("status === 'unknown'");
     expect(detail).toContain("'Unknown'");
     expect(detail).toContain('pillMuted');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin RPC nodes + incremental history (2026-11-30).               */
+/* ------------------------------------------------------------------ */
+
+describe('admin RPC nodes (failover list)', () => {
+  it('orders admin nodes first, then the legacy endpoint, then built-ins, deduped', () => {
+    const chain = getChain('bnb');
+    const urls = resolveHistoryRpcUrls(
+      chain,
+      { rpcEndpoint: 'https://legacy.example/rpc', cacheEnabled: true, mode: 'both' },
+      [
+        { chainId: 'bnb', url: 'https://node-a.example', enabled: true },
+        { chainId: 'arc-mainnet', url: 'https://node-other-chain.example', enabled: true },
+        { chainId: 'bnb', url: 'https://node-b.example', enabled: false },
+        { chainId: 'bnb', url: 'https://node-b.example', enabled: true },
+        { chainId: 'bnb', url: 'https://legacy.example/rpc', enabled: true },
+      ],
+    );
+    expect(urls[0]).toBe('https://node-a.example');
+    expect(urls[1]).toBe('https://node-b.example');
+    expect(urls[2]).toBe('https://legacy.example/rpc');
+    expect(urls).toContain('https://bsc-dataseed.bnbchain.org');
+    expect(urls).not.toContain('https://node-other-chain.example');
+    expect(new Set(urls).size).toBe(urls.length);
+  });
+
+  it('falls back to the built-ins when no admin node is configured', () => {
+    const urls = resolveHistoryRpcUrls(getChain('bnb'), { rpcEndpoint: null, cacheEnabled: true, mode: 'both' }, []);
+    expect(urls).toEqual([
+      'https://bsc-dataseed.bnbchain.org',
+      'https://bsc-dataseed1.defibit.io',
+      'https://bsc-dataseed1.ninicoin.io',
+    ]);
+  });
+});
+
+describe('mergeOnChainRows', () => {
+  const row = (over: Partial<TxRecord> & { id: string }): TxRecord => ({
+    hash: over.id, kind: 'received', token: 'WKC', tokenAddress: null, amount: 1, amountRaw: '1',
+    usd: null, at: 1000, status: 'confirmed', isSpam: false, chainId: 'bnb', blockNumber: 100, ...over,
+  });
+
+  it('dedupes by id with the fresh row winning, newest first', () => {
+    const cached = [row({ id: '0xa:0x0', at: 1000 }), row({ id: '0xb:0x0', at: 2000 })];
+    const fresh = [row({ id: '0xa:0x0', at: 3000, amount: 5 })];
+    const merged = mergeOnChainRows(cached, fresh);
+    expect(merged).toHaveLength(2);
+    expect(merged[0].id).toBe('0xa:0x0');
+    expect(merged[0].amount).toBe(5);
+    expect(merged[1].id).toBe('0xb:0x0');
+  });
+
+  it('caps the cache at 200 rows', () => {
+    const fresh = Array.from({ length: 250 }, (_, i) => row({ id: `0x${i}:0x0`, at: i }));
+    expect(mergeOnChainRows([], fresh)).toHaveLength(200);
+  });
+});
+
+describe('fetchRpcLogHistory failover + incremental scan', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+  const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const pad = (a: string) => `0x${'0'.repeat(24)}${a.slice(2).toLowerCase()}`;
+  const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+
+  it('a dead first node falls over to the next one instead of erroring', async () => {
+    const seenUrls: string[] = [];
+    global.fetch = jest.fn(async (url: string, init?: { body?: string }) => {
+      seenUrls.push(url);
+      if (url === 'https://dead-node.example') throw new Error('node down');
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100' });
+      if (body.method === 'eth_getLogs') return ok({ jsonrpc: '2.0', id: 1, result: [] });
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    }) as unknown as typeof fetch;
+    const txs = await fetchRpcLogHistory(getChain('bnb'), ME, {
+      rpcUrls: ['https://dead-node.example', 'https://live-node.example'],
+    });
+    expect(txs).toHaveLength(0);
+    expect(seenUrls).toContain('https://dead-node.example');
+    expect(seenUrls).toContain('https://live-node.example');
+  });
+
+  it('sinceBlock bounds the scan to the top page only', async () => {
+    const fromBlocks: number[] = [];
+    let getLogsCalls = 0;
+    global.fetch = jest.fn(async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: { fromBlock?: string }[] };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x100' });
+      if (body.method === 'eth_getLogs') {
+        getLogsCalls++;
+        fromBlocks.push(parseInt(body.params?.[0]?.fromBlock ?? '0x0', 16));
+        return ok({ jsonrpc: '2.0', id: 1, result: [] });
+      }
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    }) as unknown as typeof fetch;
+    const txs = await fetchRpcLogHistory(getChain('bnb'), ME, { sinceBlock: 200 });
+    expect(txs).toHaveLength(0);
+    // Latest is 256, sinceBlock 200: exactly one page [200, 256],
+    // two queries (FROM + TO), nothing older requested.
+    expect(getLogsCalls).toBe(2);
+    expect(Math.min(...fromBlocks)).toBe(200);
+  });
+});
+
+describe('fetchHistory incremental merge (only new transactions are fetched)', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+  // The file-level ME is 39 hex chars (a pre-existing test fixture
+  // quirk) — topic padding needs a real 40-hex address, so this
+  // describe uses the real BNB wallet address instead.
+  const ME40 = '0xfb1aaac991a2aedade66c915e8365fa51b7b0b2b';
+  const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const WKC = '0x6Ec90334d89dBdc89E08A133271be3d104128Edb';
+  const pad = (a: string) => `0x${'0'.repeat(24)}${a.slice(2).toLowerCase()}`;
+  const abiString = (s: string) => {
+    const data = Buffer.from(s, 'utf8').toString('hex');
+    return `0x${'0'.repeat(62)}20${'0'.repeat(62)}${s.length.toString(16).padStart(2, '0')}${data}${'0'.repeat((32 - s.length) * 2)}`;
+  };
+  const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as Response;
+
+  it('a stale cache is extended with only the newer rows, and the old range is never re-requested', async () => {
+    const cacheKey = `stelix_history_cache_v1:bnb:${ME40.toLowerCase()}`;
+    const oldRow: TxRecord = {
+      id: '0xold:0x0', hash: '0xold', kind: 'received', token: 'WKC', tokenAddress: WKC.toLowerCase(),
+      amount: 50, amountRaw: '50000000000000000000', usd: null, counterparty: OTHER, at: 1700000000000,
+      status: 'confirmed', isSpam: false, chainId: 'bnb', blockNumber: 10000,
+    };
+    await kvSet(cacheKey, JSON.stringify({ txs: [oldRow], savedAt: NOW_B }));
+    const minFromBlock = { v: Number.POSITIVE_INFINITY };
+    global.fetch = jest.fn(async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+        params?: { fromBlock?: string; toBlock?: string; topics?: unknown[]; to?: string; data?: string }[];
+      };
+      if (body.method === 'eth_blockNumber') return ok({ jsonrpc: '2.0', id: 1, result: '0x3000' });
+      if (body.method === 'eth_getLogs') {
+        const p = body.params?.[0] ?? {};
+        const fromBlock = parseInt(p.fromBlock ?? '0x0', 16);
+        minFromBlock.v = Math.min(minFromBlock.v, fromBlock);
+        const topics = (p.topics ?? []) as unknown[];
+        const inRange = fromBlock <= 12032 && parseInt(p.toBlock ?? '0x0', 16) >= 12032;
+        const logs = inRange && topics[2] === pad(ME40)
+          ? [{
+              address: WKC,
+              blockNumber: '0x2f00',
+              data: '0x00000000000000000000000000000000000000000000000056bc75e2d63100000',
+              transactionHash: '0xnew123',
+              logIndex: '0x0',
+              topics: [TRANSFER, pad(OTHER), pad(ME40)],
+            }]
+          : [];
+        return ok({ jsonrpc: '2.0', id: 1, result: logs });
+      }
+      if (body.method === 'eth_call') {
+        const data = body.params?.[0]?.data ?? '';
+        if (data.startsWith('0x95d89b41')) return ok({ jsonrpc: '2.0', id: 1, result: abiString('WKC') });
+        if (data.startsWith('0x313ce567')) return ok({ jsonrpc: '2.0', id: 1, result: `0x${'0'.repeat(62)}12` });
+      }
+      if (body.method === 'eth_getBlockByNumber') {
+        return ok({ jsonrpc: '2.0', id: 1, result: { timestamp: '0x692f4a00' } });
+      }
+      throw new Error(`unexpected RPC call: ${body.method}`);
+    }) as unknown as typeof fetch;
+    const res = await fetchHistory('bnb', ME40, {
+      historySettings: { rpcEndpoint: null, cacheEnabled: true, mode: 'both' },
+      now: NOW_B + HISTORY_CACHE_TTL_MS + 1000,
+    });
+    expect(res.status).toBe('ok');
+    expect(res.error).toBeNull();
+    expect(res.txs).toHaveLength(2);
+    expect(res.txs[0].hash).toBe('0xnew123');
+    expect(res.txs[1].hash).toBe('0xold');
+    // The scan started at the cached newest block (10000) minus the
+    // 100-block overlap — never below 9900.
+    expect(minFromBlock.v).toBe(10000 - HISTORY_INCREMENTAL_OVERLAP_BLOCKS);
+    // The merged list is what got saved, so the next load starts
+    // from the new row's block.
+    const saved = await readCachedOnChainHistory('bnb', ME40);
+    expect(saved?.txs).toHaveLength(2);
+    expect(saved?.txs.map((t) => t.hash)).toEqual(['0xnew123', '0xold']);
   });
 });

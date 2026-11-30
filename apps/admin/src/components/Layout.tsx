@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity, Bell, ChevronsLeft, ChevronsRight, Coins, Droplets, KeyRound, LayoutDashboard, Link2, LogOut,
-  Megaphone, Menu, Package, Percent, Code2, Radar, Rocket, ScrollText, Search, Settings, Settings2, ShieldCheck, Users, Wallet, Wrench, X,
+  Megaphone, Menu, Package, Percent, Code2, Radar, Rocket, ScrollText, Search, Server, Settings, Settings2, ShieldCheck, Users, Wallet, Wrench, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { api } from '../lib/api'
@@ -14,6 +14,7 @@ const links: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/multisig', label: 'Multisig Creator', icon: Users },
   { to: '/launchpad', label: 'Launchpad Manager', icon: Rocket },
   { to: '/chains', label: 'Chain Manager', icon: Link2 },
+  { to: '/nodes', label: 'RPC Nodes', icon: Server },
   { to: '/circle', label: 'Circle Wallets', icon: Wallet },
   { to: '/tokens', label: 'Token / DEX Registry', icon: Coins },
   { to: '/pool', label: 'Stelix Pool', icon: Droplets },

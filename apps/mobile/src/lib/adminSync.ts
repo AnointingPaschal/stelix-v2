@@ -163,6 +163,17 @@ export interface AdminSyncData {
    *  defaults, so a payload from before the admin shipped them still
    *  parses and the screen never blanks. */
   history: HistorySettings;
+  /** Admin-managed RPC nodes (admin RPC Nodes page, served via
+   *  /api/sync as `rpcNodes`). Enabled nodes only, in try order per
+   *  chain — the wallet tries them in order for on-chain history and
+   *  falls back to the legacy History RPC endpoint and then to its
+   *  built-in public RPCs when a chain has none. Always present after
+   *  parsing — a payload from before the admin shipped them parses as
+   *  an empty list, so an older payload never blanks the screen. The
+   *  full list is saved with the last-good sync payload on-device
+   *  (see loadLastGoodSync), so the wallet keeps using its nodes
+   *  while the admin API is down. */
+  rpcNodes: RpcNodeEntry[];
   /** Latest published app release, or null until the first one is
    *  published — the wallet shows it as an update prompt when it is
    *  newer than the running version (see lib/appUpdate.ts). */
@@ -203,6 +214,41 @@ export const DEFAULT_HISTORY_SETTINGS: HistorySettings = {
   cacheEnabled: true,
   mode: 'both',
 };
+
+/** One admin-managed RPC node, as served by /api/sync. `label` is a
+ *  display name only; `enabled` is always true in the sync payload
+ *  (the admin serves disabled nodes only on its own Nodes page). */
+export interface RpcNodeEntry {
+  chainId: string;
+  url: string;
+  label: string | null;
+  enabled: boolean;
+}
+
+/**
+ * Parse the admin RPC nodes from a /api/sync body. Reads the `rpcNodes`
+ * array; every entry is validated — a missing, mistyped or non-https
+ * URL, or a bad chain id, drops that entry instead of breaking the
+ * list. Order is preserved: it is the try order within each chain.
+ */
+export function parseRpcNodes(body: unknown): RpcNodeEntry[] {
+  if (!isRecord(body) || !Array.isArray(body.rpcNodes)) return [];
+  const out: RpcNodeEntry[] = [];
+  for (const raw of body.rpcNodes as unknown[]) {
+    if (!isRecord(raw)) continue;
+    const chainId = typeof raw.chainId === 'string' ? raw.chainId.trim() : '';
+    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(chainId)) continue;
+    if (!/^https?:\/\//i.test(url) || url.length > 500) continue;
+    out.push({
+      chainId,
+      url,
+      label: typeof raw.label === 'string' && raw.label !== '' ? raw.label : null,
+      enabled: raw.enabled !== false && raw.enabled !== 0,
+    });
+  }
+  return out.filter((n) => n.enabled);
+}
 
 /**
  * Parse the History controls from a /api/sync body. Reads the fixed
@@ -411,6 +457,7 @@ export function parseAdminSync(body: unknown): AdminSyncData | null {
     maintenance: parseMaintenance(body.maintenance),
     networkMode: body.networkMode === 'mainnet' ? 'mainnet' : body.networkMode === 'testnet' ? 'testnet' : null,
     history: parseHistorySettings(body),
+    rpcNodes: parseRpcNodes(body),
     appUpdate: parseAppUpdate(body.appUpdate),
     // ARC gate (Circle tokens): missing fields parse as OFF, so a
     // payload from before the admin shipped the control never lists ARC.

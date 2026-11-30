@@ -94,6 +94,7 @@ import { runStaticAudit, sha256Hex, type AuditFinding } from '../lib/auditCheck'
 import { API_KEY_CIRCLE_NAME, decryptApiKeyValue, deriveApiKeyEncryptionKey, encryptApiKeyValue, maskApiKeyHint, validateApiKeyName } from '../lib/apiKeys'
 import { validateFeePayload, type FeeConfig } from '../lib/fees'
 import { HISTORY_SETTING_KEYS, parseHistorySettings, validateHistorySettingsInput, type HistorySettings } from '../lib/historySettings'
+import { parseRpcNodeRow, validateRpcNodeInput, validateRpcNodePatch, type RpcNodeRow } from '../lib/rpcNodes'
 import { CIRCLE_ARC_SETTING_KEYS, CIRCLE_USYC_YIELD_SETTING_KEYS, parseCircleArcSettings, parseCircleUsycYieldSettings, validateCircleArcSettingsInput, validateCircleUsycYieldSettingsInput, type CircleArcSettings, type CircleUsycYieldSettings } from '../lib/circleTokens'
 import { requiredTokensForSale, smallestToWhole, tokensCoverHardCap } from '../lib/launchTerms'
 import { isValidLogoUrl, normalizeDisplayName, normalizeDisplaySymbol, parseHidden, parseSortOrder } from '../lib/tokenEdit'
@@ -925,6 +926,23 @@ async function deleteSetting(env: Env, key: string): Promise<void> {
   await env.DB.prepare('DELETE FROM admin_settings WHERE key = ?').bind(key).run()
 }
 
+/** Admin-managed RPC nodes (rpc_nodes table, migration 0025). Served
+ *  to the wallet in /api/sync as `rpcNodes` — ENABLED nodes only, in
+ *  try order per chain. The wallet tries them in order when it fetches
+ *  on-chain history and falls back to its built-in public RPCs when a
+ *  chain has none. A missing table (migration not applied) serves an
+ *  empty list instead of breaking the whole sync. */
+async function getEnabledRpcNodes(env: Env): Promise<RpcNodeRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      'SELECT * FROM rpc_nodes WHERE enabled = 1 ORDER BY chain_id, sort_order, id',
+    ).all()
+    return (results ?? []).map(parseRpcNodeRow).filter((n): n is RpcNodeRow => n !== null)
+  } catch {
+    return []
+  }
+}
+
 /** History + Discover source settings (admin_settings keys, see
  *  src/lib/historySettings.ts). Served to the wallet in /api/sync as
  *  smcDaoWallet / historyRpcEndpoint / historyCacheEnabled /
@@ -1217,6 +1235,7 @@ export default {
       const historySettings = await getHistorySettings(env)
       const circleArc = await getCircleArcSettings(env)
       const circleUsycYield = await getCircleUsycYieldSettings(env)
+      const rpcNodes = await getEnabledRpcNodes(env)
       return json({
         version,
         chains,
@@ -1234,6 +1253,7 @@ export default {
         historyRpcEndpoint: historySettings.historyRpcEndpoint,
         historyCacheEnabled: historySettings.historyCacheEnabled,
         historyMode: historySettings.historyMode,
+        rpcNodes,
         circleArcEnabled: circleArc.enabled,
         circleArcAddress: circleArc.address,
         circleUsycYieldEnabled: circleUsycYield.enabled,
@@ -2669,6 +2689,92 @@ export default {
       await env.DB.prepare('DELETE FROM app_releases WHERE id = ?').bind(id).run()
       await bumpSync(env)
       await audit(env, authed, 'release.delete', `app release ${row.version} (id ${id}) deleted`)
+      return json({ ok: true })
+    }
+
+    // ---- RPC Nodes (migration 0025) ----
+    // Admin-managed RPC endpoints per chain, for the wallet's on-chain
+    // history fetches. The wallet tries a chain's ENABLED nodes in
+    // sort_order and falls back to its built-in public RPCs when a
+    // chain has none — so a node here is a failover, never a single
+    // point of failure, and an empty table changes nothing. GET serves
+    // every node (enabled and disabled) for the Nodes page; /api/sync
+    // serves only the enabled ones. Every write bumps the sync version
+    // so the wallet picks the new list up within ~45s.
+    if (path === '/api/admin/nodes' && req.method === 'GET') {
+      const { results } = await env.DB.prepare(
+        'SELECT * FROM rpc_nodes ORDER BY chain_id, sort_order, id',
+      ).all()
+      const nodes = (results ?? []).map(parseRpcNodeRow).filter((n): n is RpcNodeRow => n !== null)
+      return json({ nodes })
+    }
+    if (path === '/api/admin/nodes' && req.method === 'POST') {
+      const body = await readJson(req)
+      const { node, errors } = validateRpcNodeInput(body)
+      if (!node) return json({ error: errors.join(' ') }, 400)
+      const chainRow = await env.DB.prepare('SELECT id FROM chains WHERE id = ?').bind(node.chainId).first<{ id: string }>()
+      if (!chainRow) return json({ error: `unknown chain '${node.chainId}' — pick a chain from the Chain Manager` }, 400)
+      const maxRow = await env.DB.prepare('SELECT MAX(sort_order) AS m FROM rpc_nodes WHERE chain_id = ?').bind(node.chainId).first<{ m: number | null }>()
+      const sortOrder = (maxRow?.m ?? -1) + 1
+      try {
+        const run = await env.DB.prepare(
+          'INSERT INTO rpc_nodes (chain_id, url, label, enabled, sort_order) VALUES (?, ?, ?, 1, ?)',
+        ).bind(node.chainId, node.url, node.label, sortOrder).run()
+        await bumpSync(env)
+        await audit(env, authed, 'rpc_node.add', `RPC node added for ${node.chainId}: ${node.url}${node.label ? ` (${node.label})` : ''}`)
+        const id = (run as unknown as { meta?: { last_row_id?: number } }).meta?.last_row_id ?? null
+        return json({ ok: true, id }, 201)
+      } catch {
+        return json({ error: 'that URL is already added for this chain' }, 400)
+      }
+    }
+    const nodeIdMatch = /^\/api\/admin\/nodes\/(\d+)$/.exec(path)
+    if (nodeIdMatch && req.method === 'PATCH') {
+      const id = Number(nodeIdMatch[1])
+      const existing = await env.DB.prepare('SELECT * FROM rpc_nodes WHERE id = ?').bind(id).first<Record<string, unknown>>()
+      if (!existing) return json({ error: 'node not found' }, 404)
+      const body = await readJson(req)
+      const { patch, errors } = validateRpcNodePatch(body)
+      if (!patch) return json({ error: errors.join(' ') }, 400)
+      const chainId = String(existing.chain_id)
+      // Move up/down: swap sort_order with the neighbour in the same
+      // chain, so the try order changes without renumbering the list.
+      if (patch.move) {
+        const dir = patch.move === 'up' ? -1 : 1
+        const neighbour = await env.DB.prepare(
+          `SELECT * FROM rpc_nodes WHERE chain_id = ? AND ${dir < 0 ? 'sort_order < ?' : 'sort_order > ?'} ORDER BY sort_order ${dir < 0 ? 'DESC' : 'ASC'} LIMIT 1`,
+        ).bind(chainId, Number(existing.sort_order)).first<Record<string, unknown>>()
+        if (!neighbour) return json({ error: patch.move === 'up' ? 'already first for this chain' : 'already last for this chain' }, 400)
+        await env.DB.prepare('UPDATE rpc_nodes SET sort_order = ? WHERE id = ?').bind(Number(neighbour.sort_order), id).run()
+        await env.DB.prepare('UPDATE rpc_nodes SET sort_order = ? WHERE id = ?').bind(Number(existing.sort_order), Number(neighbour.id)).run()
+        await bumpSync(env)
+        await audit(env, authed, 'rpc_node.move', `RPC node id ${id} moved ${patch.move} on ${chainId}`)
+        return json({ ok: true })
+      }
+      const sets: string[] = []
+      const values: unknown[] = []
+      const set = (col: string, v: unknown) => { sets.push(`${col} = ?`); values.push(v) }
+      if (patch.url !== undefined) set('url', patch.url)
+      if (patch.label !== undefined) set('label', patch.label)
+      if (patch.enabled !== undefined) set('enabled', patch.enabled ? 1 : 0)
+      if (patch.sortOrder !== undefined) set('sort_order', patch.sortOrder)
+      if (sets.length === 0) return json({ error: 'nothing to update' }, 400)
+      try {
+        await env.DB.prepare(`UPDATE rpc_nodes SET ${sets.join(', ')} WHERE id = ?`).bind(...values, id).run()
+      } catch {
+        return json({ error: 'that URL is already added for this chain' }, 400)
+      }
+      await bumpSync(env)
+      await audit(env, authed, 'rpc_node.update', `RPC node id ${id} on ${chainId} updated: ${sets.join(', ')}`)
+      return json({ ok: true })
+    }
+    if (nodeIdMatch && req.method === 'DELETE') {
+      const id = Number(nodeIdMatch[1])
+      const existing = await env.DB.prepare('SELECT * FROM rpc_nodes WHERE id = ?').bind(id).first<Record<string, unknown>>()
+      if (!existing) return json({ error: 'node not found' }, 404)
+      await env.DB.prepare('DELETE FROM rpc_nodes WHERE id = ?').bind(id).run()
+      await bumpSync(env)
+      await audit(env, authed, 'rpc_node.delete', `RPC node id ${id} on ${existing.chain_id} removed: ${existing.url}`)
       return json({ ok: true })
     }
 

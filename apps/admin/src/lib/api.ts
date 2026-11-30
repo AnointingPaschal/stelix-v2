@@ -3,7 +3,7 @@
 // message, and pages render a real empty state or an honest error instead of
 // invented figures.
 import type {
-  AuditEntry, AuditRun, Chain, CircleArcSettings, CircleAuthMethods, CircleUsycYieldSettings, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow,
+  AuditEntry, AuditRun, Chain, CircleArcSettings, CircleAuthMethods, CircleUsycYieldSettings, ExternalAudit, FeeConfig, HistorySettings, KeeperRun, LaunchContributionRow, LaunchRow, LockRow, RpcNode,
 } from './types'
 
 async function live<T>(path: string, init?: RequestInit): Promise<T> {
@@ -639,6 +639,27 @@ export const api = {
   async deleteRelease(id: number): Promise<{ ok: boolean }> {
     const r = await fetch(`/api/admin/releases/${id}`, { method: 'DELETE', credentials: 'same-origin' })
     if (!r.ok) throw new Error(`Delete failed: ${r.status}`)
+    return r.json() as Promise<{ ok: boolean }>
+  },
+  /** RPC nodes — admin-managed endpoints per chain, tried in order by
+   *  the wallet when it fetches on-chain history. GET serves every
+   *  node (enabled and disabled); /api/sync serves only the enabled
+   *  ones. New nodes go last for their chain; move swaps the order. */
+  async getNodes(): Promise<{ nodes: RpcNode[] }> {
+    return live('/api/admin/nodes')
+  },
+  async createNode(data: { chainId: string; url: string; label?: string | null }): Promise<{ ok: boolean; id: number | null }> {
+    return post('/api/admin/nodes', data)
+  },
+  async updateNode(id: number, data: { url?: string; label?: string | null; enabled?: boolean; move?: 'up' | 'down' }): Promise<{ ok: boolean }> {
+    return patchJson(`/api/admin/nodes/${id}`, data)
+  },
+  async deleteNode(id: number): Promise<{ ok: boolean }> {
+    const r = await fetch(`/api/admin/nodes/${id}`, { method: 'DELETE', credentials: 'same-origin' })
+    if (!r.ok) {
+      const body = (await r.json().catch(() => ({}))) as { error?: string }
+      throw new Error(body.error ?? `Delete failed: ${r.status}`)
+    }
     return r.json() as Promise<{ ok: boolean }>
   },
   async deleteAnnouncement(id: number): Promise<{ ok: boolean }> {

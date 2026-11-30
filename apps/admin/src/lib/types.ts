@@ -6,6 +6,13 @@ import type { FeeConfig } from './fees'
 export type { FeeConfig }
 export type { AuditFinding }
 export type ChainStatus = 'testnet' | 'live' | 'paused' | 'hidden'
+/** One admin-managed RPC node (rpc_nodes table, migration 0025), as
+ *  served by GET /api/admin/nodes and /api/sync (sync serves enabled
+ *  nodes only). sortOrder is the try order within its chain. */
+export interface RpcNode {
+  id: number; chainId: string; url: string; label: string | null
+  enabled: boolean; sortOrder: number; createdAt: string | null
+}
 export interface Chain {
   id: string; name: string; chainId: number; rpcUrls: string[]; explorerUrl: string
   nativeToken: string; nativeDecimals: number
