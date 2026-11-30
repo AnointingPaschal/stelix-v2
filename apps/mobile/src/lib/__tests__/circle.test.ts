@@ -105,10 +105,19 @@ describe('config gating', () => {
 });
 
 describe('decideCircleSupport', () => {
-  it('web is ruled out first, even when configured with an SDK', () => {
+  it('web is ready when the Web SDK loaded (PIN path, 2026-11-30)', () => {
     const d = decideCircleSupport({ isWeb: true, isExpoGo: false, configured: true, sdkAvailable: true });
+    expect(d.status).toBe('ready');
+    expect(d.message).toBe('');
+  });
+
+  it('web without a working Web SDK stays unavailable', () => {
+    const d = decideCircleSupport({ isWeb: true, isExpoGo: false, configured: true, sdkAvailable: false });
     expect(d.status).toBe('web');
-    expect(d.message).toMatch(/not available on web/i);
+    // Silent rule (2026-11-29): never names the platform — just
+    // "not available right now", like every other unavailable state.
+    expect(d.message).toMatch(/not available right now/i);
+    expect(d.message).not.toMatch(/on web/i);
   });
 
   it('Expo Go is ruled out before the SDK is ever attempted', () => {
@@ -155,7 +164,7 @@ describe('probeCircleSupport (injected detectors — Expo Go gating never crashe
     expect(loader).not.toHaveBeenCalled();
   });
 
-  it('web short-circuits: the SDK loader is never called', async () => {
+  it('web attempts the SDK load: loader returning null stays web', async () => {
     const loader = jest.fn(async () => null);
     const res = await probeCircleSupport({
       isWeb: () => true,
@@ -164,7 +173,30 @@ describe('probeCircleSupport (injected detectors — Expo Go gating never crashe
       loadSdk: loader,
     });
     expect(res.status).toBe('web');
-    expect(loader).not.toHaveBeenCalled();
+    expect(loader).toHaveBeenCalled();
+  });
+
+  it('web is ready when the Web SDK loads and init succeeds', async () => {
+    const init = jest.fn(async () => undefined);
+    const res = await probeCircleSupport({
+      isWeb: () => true,
+      isExpoGo: async () => false,
+      getAppId: async () => 'app-id-123',
+      loadSdk: async () => ({
+        init,
+        execute: jest.fn(),
+        setBiometricsPin: jest.fn(),
+        deviceId: 'dev-1',
+        getDeviceId: () => 'dev-1',
+        performLogin: jest.fn(),
+        verifyOTP: jest.fn(),
+        performLogout: jest.fn(),
+      }),
+    });
+    expect(res.status).toBe('ready');
+    expect(init).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: 'app-id-123' }),
+    );
   });
 
   it('no App ID short-circuits before the SDK load', async () => {

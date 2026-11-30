@@ -65,6 +65,19 @@
  * loaded where it cannot work. User-facing text never mentions Expo
  * Go, builds, or how anything works (silent rule, 2026-11-29).
  *
+ * Web path (2026-11-30): the web build does NOT use the RN SDK at
+ * all — it uses Circle's Web SDK (@circle-fin/w3s-pw-web-sdk 1.1.11)
+ * behind the same `CircleSdk` interface, loaded from
+ * `circleWebSdk.web.ts` (Metro resolves that file instead of
+ * `circleWebSdk.ts` on web, so the Web SDK never enters the native
+ * bundle). `loadCircleSdk()` branches on `isWebBrowser()` (a real
+ * browser tab — `document` exists — so Jest/Node never takes the web
+ * branch) and `probeCircleSupport()` now attempts the web SDK load
+ * instead of ruling web out. PIN only on web: social / email sign-in
+ * need loginConfigs + OAuth redirect rehydration the provider does
+ * not have yet (see circleWebSdk.web.ts + the provider's
+ * visibleAuthMethods filter).
+ *
  * Wallet model: SCA first (2026-11-29, Item 4). NEW Circle wallets
  * are Smart Contract Accounts: the address is counterfactual /
  * deterministic (known immediately, usable to receive funds before
@@ -203,7 +216,9 @@ export type CircleStatus =
 
 export const CIRCLE_STATUS_MESSAGES: Record<CircleStatus, string> = {
   checking: 'Checking…',
-  web: 'This wallet is not available on web.',
+  // Web without a working Web SDK: same plain line as every other
+  // unavailable state (silent rule — never names the platform).
+  web: 'This wallet is not available right now.',
   'expo-go':
     'This wallet is not available right now.',
   'not-configured':
@@ -216,9 +231,11 @@ export const CIRCLE_STATUS_MESSAGES: Record<CircleStatus, string> = {
 };
 
 /**
- * Pure support decision, unit-tested. Order matters: web and Expo Go
- * are ruled out before anything else, so the native SDK is never even
- * attempted there.
+ * Pure support decision, unit-tested. Order matters: Expo Go is
+ * ruled out before anything else, so the native SDK is never even
+ * attempted there. Web is ready when the Web SDK loaded (PIN path,
+ * 2026-11-30) and unavailable when it did not — the web build no
+ * longer rules itself out.
  */
 export function decideCircleSupport(args: {
   isWeb: boolean;
@@ -226,7 +243,11 @@ export function decideCircleSupport(args: {
   configured: boolean;
   sdkAvailable: boolean;
 }): { status: CircleStatus; message: string } {
-  if (args.isWeb) return { status: 'web', message: CIRCLE_STATUS_MESSAGES.web };
+  if (args.isWeb) {
+    return args.sdkAvailable
+      ? { status: 'ready', message: CIRCLE_STATUS_MESSAGES.ready }
+      : { status: 'web', message: CIRCLE_STATUS_MESSAGES.web };
+  }
   if (args.isExpoGo) return { status: 'expo-go', message: CIRCLE_STATUS_MESSAGES['expo-go'] };
   if (!args.configured) return { status: 'not-configured', message: CIRCLE_STATUS_MESSAGES['not-configured'] };
   if (!args.sdkAvailable) return { status: 'sdk-missing', message: CIRCLE_STATUS_MESSAGES['sdk-missing'] };
@@ -240,6 +261,16 @@ export function decideCircleSupport(args: {
  */
 export function isWebRuntime(): boolean {
   return !isNativeApp();
+}
+
+/**
+ * True in a real browser tab running the web build. False on native
+ * AND under Jest/Node (no `document` there) — so the Web SDK load in
+ * loadCircleSdk() is never attempted in tests, where the mocked RN
+ * SDK is what loadCircleSdk() must return.
+ */
+export function isWebBrowser(): boolean {
+  return isWebRuntime() && typeof document !== 'undefined';
 }
 
 /**
@@ -407,14 +438,17 @@ let sdkPromise: Promise<CircleSdk | null> | null = null;
 
 /**
  * Load the Circle SDK with a dynamic import — never a static one, so
- * the SDK stays out of the app graph until this runs. The module's
- * named export `WalletSdk` is the SDK object (verified in 2.2.9);
- * the default export is the raw native module and is NOT used.
+ * the SDK stays out of the app graph until this runs. On the web
+ * build this loads the Circle Web SDK instead (see
+ * circleWebSdk.web.ts); on native it loads the RN SDK's named
+ * export `WalletSdk` (verified in 2.2.9); the default export is the
+ * raw native module and is NOT used.
  *
  * Returns null (never throws) when the native module is absent or
  * the import fails — the caller reports 'sdk-missing' honestly.
- * probeCircleSupport() short-circuits on web / Expo Go / unconfigured
- * BEFORE calling this, so the import is never attempted there.
+ * probeCircleSupport() short-circuits on Expo Go / unconfigured
+ * BEFORE calling this, so the import is never attempted there; on
+ * web it attempts the Web SDK load instead of ruling web out.
  *
  * Known limit, accepted by the user: Metro preloads bundled modules,
  * so in Expo Go the SDK's top-level requireNativeModule can still run
@@ -429,6 +463,14 @@ export function loadCircleSdk(
   if (sdkPromise) return sdkPromise;
   sdkPromise = (async (): Promise<CircleSdk | null> => {
     try {
+      // Web build in a real browser tab: the Web SDK, behind the
+      // same CircleSdk interface. isWebBrowser() is false under
+      // Jest/Node (no document), so tests still take the RN path
+      // below and get the mocked WalletSdk.
+      if (!loader && isWebBrowser()) {
+        const { loadWebCircleSdk } = await import('./circleWebSdk');
+        return loadWebCircleSdk();
+      }
       const mod = loader
         ? await loader()
         : await import('@circle-fin/w3s-pw-react-native-sdk');
@@ -480,10 +522,12 @@ export async function probeCircleSupport(deps?: {
   const isExpoGo = deps?.isExpoGo ? await deps.isExpoGo() : await detectExpoGo();
   const appId = deps?.getAppId ? await deps.getAppId() : await getCircleAppIdAsync();
   const configured = isCircleConfigured(appId);
-  // Short-circuit BEFORE the SDK load: on web / Expo Go / unconfigured
-  // the native module is never even attempted.
+  // Short-circuit BEFORE the SDK load for the terminal states (Expo
+  // Go, unconfigured). 'sdk-missing' means "try loading", and 'web'
+  // means "web, SDK not yet attempted" — the Web SDK may still load,
+  // so web proceeds to the load below instead of ruling itself out.
   const early = decideCircleSupport({ isWeb, isExpoGo, configured, sdkAvailable: false });
-  if (early.status !== 'sdk-missing') return { ...early, appId };
+  if (early.status !== 'sdk-missing' && early.status !== 'web') return { ...early, appId };
   const sdk = deps?.loadSdk ? await deps.loadSdk() : await loadCircleSdk();
   const decided = decideCircleSupport({ isWeb, isExpoGo, configured, sdkAvailable: sdk !== null });
   if (decided.status === 'ready' && sdk) {

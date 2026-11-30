@@ -62,6 +62,7 @@ import {
   selectActiveCircleWallet,
   verifyCircleOtp,
   visibleCircleAuthMethods,
+  isWebRuntime,
   type CircleAuthMethod,
   type CircleAuthMethods,
   type CircleChallenge,
@@ -414,10 +415,17 @@ export function CircleWalletProvider({ children }: { children: React.ReactNode }
   const [authMethod, setAuthMethod] = useState<'pin' | 'social' | 'email' | null>(null);
   const [loginIdentity, setLoginIdentity] = useState<{ provider?: string; email?: string; name?: string } | null>(null);
   const [emailLogin, setEmailLogin] = useState<{ email: string; deviceToken: string; deviceEncryptionKey: string } | null>(null);
-  const visibleAuthMethods = useMemo(
-    () => visibleCircleAuthMethods(authMethods, hiddenAuthMethods),
-    [authMethods, hiddenAuthMethods],
-  );
+  const visibleAuthMethods = useMemo(() => {
+    const methods = visibleCircleAuthMethods(authMethods, hiddenAuthMethods);
+    // Web (2026-11-30): PIN only. The Web SDK's social login needs
+    // loginConfigs (Google client ID + redirect URI, Firebase for
+    // Apple) plus OAuth redirect rehydration the provider does not
+    // have yet, and its email OTP takes the code in Circle's iframe
+    // UI rather than the app's own code box — so those methods are
+    // not offered on web until their web flows are built. The phone
+    // is unaffected: it keeps every admin-enabled method.
+    return isWebRuntime() ? methods.filter((m) => m === 'pin') : methods;
+  }, [authMethods, hiddenAuthMethods]);
   const [userId, setUserId] = useState<string | null>(null);
   const [pinSet, setPinSet] = useState(false);
   const [wallets, setWallets] = useState<CircleWallet[]>([]);

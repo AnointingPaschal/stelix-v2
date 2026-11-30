@@ -134,6 +134,85 @@ started — and the same API key would hit the same Wallets-product
   `src/lib/__tests__/circle.test.ts` (`jest.mock(...)` with a fake
   `WalletSdk`) so the suite stays green without a native module.
 
+## Web SDK (2026-11-30) — the browser path
+
+- Installed: `@circle-fin/w3s-pw-web-sdk` **1.1.11** via
+  `npx expo install`. It is the browser counterpart of the RN SDK:
+  same challenge model (the Worker creates the challenge
+  server-side; the SDK executes it in Circle's hosted UI — an
+  iframe at pw-auth.circle.com), same session secrets (userToken +
+  encryptionKey from POST /api/circle/session), same App ID.
+- Why it exists: the Android PIN flow is still broken on build #7
+  (see "Android PIN failure" below) and the user forbade further
+  APK builds until the flow is proven on the browser.
+- Wiring: `src/lib/circleWebSdk.web.ts` wraps `W3SSdk` behind the
+  same `CircleSdk` interface the provider already uses
+  (`init`/`execute`/`getDeviceId`); Metro resolves that file instead
+  of `circleWebSdk.ts` on the web build, so the Web SDK never enters
+  the native bundle. `loadCircleSdk()` in `src/lib/circle.ts`
+  branches on `isWebBrowser()` (a real browser tab — `document`
+  exists — so Jest/Node never takes the web branch), and
+  `probeCircleSupport()` now attempts the web SDK load instead of
+  ruling web out. No Worker change: the Web SDK needs nothing the
+  Worker does not already serve.
+- `getDeviceId()` MUST be called after init — without it `execute()`
+  silently fails (Circle docs + the SDK's own source). The wrapper's
+  `init` does it and caches the id for the sync `getDeviceId()` /
+  `deviceId` accessors.
+- Scope: PIN only. The provider offers PIN alone on web
+  (`visibleAuthMethods` filters to `pin` when `isWebRuntime()`).
+  Social login needs `loginConfigs` (Google client ID + redirect
+  URI, Firebase config for Apple) plus OAuth redirect rehydration
+  the provider does not have yet; email OTP needs the code typed in
+  Circle's iframe UI rather than the app's own code box. The
+  wrapper's `performLogin` / `verifyOTP` reject honestly on web
+  instead of pretending to work.
+- Known web gap: a transfer challenge result on web carries no
+  `data` (per the Web SDK's own .d.ts — only sign-transaction /
+  sign-message results carry `data.txHash`), so a web send resolves
+  with no txHash and the provider says so honestly ("could not be
+  confirmed — check History"). The mapping passes `data` through
+  when Circle's service does send it. Wallet creation is
+  unaffected (it ignores the execute return and re-lists wallets).
+
+## Android PIN failure (2026-11-30) — still open, do not guess again
+
+- Symptom (build #7, user's screenshot 17:22 WAT): "PIN setup did
+  not work. Try again. (-1) java.lang.Class cannot be cast to
+  java.lang.reflect.ParameterizedType" — identical to build #6.
+  The screenshot shows the new Google/email chooser UI, so it IS
+  build #7.
+- What was ruled out: the c43375d4 ProGuard fix IS in the release
+  build — a read-only prebuild inspection (2026-11-30) showed the
+  generated `android/app/proguard-rules.pro` contains the full
+  block (`-keepattributes Signature`, `-keep class
+  com.google.gson.**`, `-keep class
+  circle.programmablewallet.sdk.**`, `-keep class
+  com.circlefin.programmablewalletrnsdk.**`) and build.gradle uses
+  it (`proguardFiles getDefaultProguardFile(
+  "proguard-android-optimize.txt"), "proguard-rules.pro"`).
+- Where the throw is: NOT in the RN bridge source — a grep of the
+  installed 2.2.9 package's `android/` finds no `TypeToken`,
+  `ParameterizedType` or `Gson`; the bridge only forwards to
+  `circle.programmablewallet.sdk.WalletSdk.execute()` (see
+  `ProgrammablewalletRnSdkModule.kt`). The throw is inside the
+  binary native SDK AAR (`circle.programmablewallet:sdk:1.0.1102`,
+  from the RN SDK's `android/build.gradle`) or one of its transitive
+  dependencies. The exact throw site could NOT be determined from
+  available sources: the AAR cannot be fetched from this VM (GitHub
+  Packages returned 401 for the workspace token — it lacks
+  `read:packages` for Circle's repo; the working Maven credentials
+  live only as Expo secrets). Mechanism consistent with the
+  evidence: R8 full mode (AGP 8 default) strips generic `Signature`
+  metadata from code the keep rules do not cover — the same
+  `ClassCastException … ParameterizedType` pattern as Retrofit +
+  Gson services whose generic `Call<T>` / `TypeToken` signatures
+  live outside the kept packages. Do NOT guess another ProGuard
+  tweak: the next phone attempt needs either the AAR inspected
+  (with the real Maven credentials) or a newer RN SDK version
+  checked against Circle's changelog — and it must be proven on
+  the browser first (user's instruction, 2026-11-30).
+
 ## Wallet model
 
 - **SCA first (2026-11-29, Item 4).** NEW Circle wallets are Smart

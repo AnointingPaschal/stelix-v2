@@ -4,6 +4,7 @@
   "main": "index.ts",
   "dependencies": {
     "@circle-fin/w3s-pw-react-native-sdk": "2.2.9",
+    "@circle-fin/w3s-pw-web-sdk": "^1.1.11",
     "@nktkas/hyperliquid": "^0.33.3",
     "@noble/ciphers": "^2.4.0",
     "@noble/hashes": "^2.4.0",
