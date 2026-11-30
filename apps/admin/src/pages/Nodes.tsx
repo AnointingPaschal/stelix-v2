@@ -6,10 +6,13 @@ import { isRpcNodeUrl, rpcNodeUrlLooksKeyed, validateRpcNodeInput } from '../lib
 import { PageHeader } from '../components/ui'
 import { AlertModal } from '../components/AlertModal'
 
-/** One node's live test result (eth_blockNumber from this browser).
- *  A failed test never blocks saving — some nodes refuse browser
- *  requests (CORS) but still answer the wallet app. */
-type TestResult = { ok: boolean; block?: number; ms: number; error?: string }
+/** One node's live test result (from this browser). Two probes, not
+ *  one: a node can answer eth_blockNumber yet refuse eth_getLogs
+ *  (publicnode does exactly that — rate-limited on log queries), and
+ *  only the second probe says whether the node can actually serve
+ *  History. A failed test never blocks saving — some nodes refuse
+ *  browser requests (CORS) but still answer the wallet app. */
+type TestResult = { ok: boolean; block?: number; ms: number; error?: string; logsOk?: boolean; logsError?: string }
 
 /** Centred edit modal (same .alert-overlay + .modal-card pattern as
  *  the Releases page edit modal): prefilled with the node's current
@@ -63,19 +66,39 @@ function EditNodeModal({ node, onClose, onSaved, onError }: {
 async function testNode(url: string): Promise<TestResult> {
   const started = Date.now()
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 10_000)
-  try {
+  const timer = setTimeout(() => ctrl.abort(), 15_000)
+  const rpc = async (method: string, params: unknown[]): Promise<{ result?: unknown; error?: { code?: unknown; message?: string } }> => {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       signal: ctrl.signal,
     })
-    const json = (await res.json()) as { result?: unknown; error?: { code?: unknown; message?: string } }
-    if (json?.error) return { ok: false, ms: Date.now() - started, error: `node answered with an error (${String(json.error.code ?? '?')})` }
-    const block = typeof json?.result === 'string' ? parseInt(json.result, 16) : NaN
+    return (await res.json()) as { result?: unknown; error?: { code?: unknown; message?: string } }
+  }
+  try {
+    const bn = await rpc('eth_blockNumber', [])
+    if (bn?.error) return { ok: false, ms: Date.now() - started, error: `node answered with an error (${String(bn.error.code ?? '?')})` }
+    const block = typeof bn?.result === 'string' ? parseInt(bn.result, 16) : NaN
     if (!Number.isFinite(block)) return { ok: false, ms: Date.now() - started, error: 'node answered, but without a block number' }
-    return { ok: true, block, ms: Date.now() - started }
+    // Second probe — can this node serve History at all? A 10-block
+    // Transfer-log query for an address that never moves (the zero
+    // address) returns ~0 logs when the endpoint serves log queries,
+    // and an error when it refuses them. This is what the wallet's
+    // History scan actually needs.
+    try {
+      const logs = await rpc('eth_getLogs', [{
+        fromBlock: `0x${(block - 9).toString(16)}`,
+        toBlock: `0x${block.toString(16)}`,
+        topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', '0x0000000000000000000000000000000000000000000000000000000000000000'],
+      }])
+      if (logs?.error) {
+        return { ok: true, block, ms: Date.now() - started, logsOk: false, logsError: String(logs.error.message ?? logs.error.code ?? 'refused') }
+      }
+      return { ok: true, block, ms: Date.now() - started, logsOk: true }
+    } catch {
+      return { ok: true, block, ms: Date.now() - started, logsOk: false, logsError: 'the history lookup did not answer' }
+    }
   } catch {
     return { ok: false, ms: Date.now() - started, error: 'did not answer from this browser — the wallet app may still reach it (some nodes block browser requests)' }
   } finally {
@@ -216,10 +239,22 @@ export default function Nodes() {
                           {n.label && <div className="muted" style={{ wordBreak: 'break-all' }}>{n.url}</div>}
                           <div className="muted">{n.enabled ? 'Enabled — tried in order' : 'Disabled — skipped by the wallet'}</div>
                           {t && (
-                            <div style={{ marginTop: 4, color: t.ok ? 'var(--mint-dark, #059669)' : 'var(--danger, #dc2626)' }}>
-                              {t.ok
-                                ? <span><CheckCircle2 size={14} style={{ verticalAlign: -2 }} /> Answered — latest block {t.block?.toLocaleString()} in {t.ms}ms</span>
-                                : <span><XCircle size={14} style={{ verticalAlign: -2 }} /> {t.error} ({t.ms}ms)</span>}
+                            <div style={{ marginTop: 4 }}>
+                              <div style={{ color: t.ok ? 'var(--mint-dark, #059669)' : 'var(--danger, #dc2626)' }}>
+                                {t.ok
+                                  ? <span><CheckCircle2 size={14} style={{ verticalAlign: -2 }} /> Answered — latest block {t.block?.toLocaleString()} in {t.ms}ms</span>
+                                  : <span><XCircle size={14} style={{ verticalAlign: -2 }} /> {t.error} ({t.ms}ms)</span>}
+                              </div>
+                              {t.ok && t.logsOk === true && (
+                                <div style={{ color: 'var(--mint-dark, #059669)' }}>
+                                  <CheckCircle2 size={14} style={{ verticalAlign: -2 }} /> History lookups work on this node
+                                </div>
+                              )}
+                              {t.ok && t.logsOk === false && (
+                                <div style={{ color: 'var(--danger, #dc2626)' }}>
+                                  <XCircle size={14} style={{ verticalAlign: -2 }} /> History lookups refused — {t.logsError}. This node cannot serve History; try another node, or one with a key.
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
