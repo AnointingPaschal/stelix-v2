@@ -105,6 +105,15 @@ describe('Swap stays reachable without a tab', () => {
     expect(text).toContain('tabBarButton: () => null');
   });
 
+  it('hidden routes take no space in the tab bar (2026-11-30)', () => {
+    // tabBarButton null alone leaves an empty flex:1 slot per hidden
+    // route — Vault + Swap ate 2/7 of the bar and left the gap on the
+    // right the user kept pointing at. display 'none' collapses them.
+    const text = src(TABS_LAYOUT);
+    const hidden = (text.match(/tabBarItemStyle: \{ display: 'none' \}/g) || []).length;
+    expect(hidden).toBe(2);
+  });
+
   it('Home quick actions still open Swap', () => {
     expect(src('src/app/(tabs)/index.tsx')).toContain("router.push('/swap')");
   });

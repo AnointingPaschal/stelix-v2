@@ -23,11 +23,17 @@ import { TabIcon } from '../../components/TabIcon';
  *  left and a big empty gap on the right. marginHorizontal 'auto'
  *  centres it on web; on phones (< 720px) it is full-width, unchanged.
  *
- *  Spread (2026-11-30): the tab items are content-width by default on
- *  web, so the five tabs bunched on the left of the bar and left an
- *  empty stretch on the right — the gap the user kept pointing at.
- *  tabBarItemStyle flex: 1 makes every tab take an equal fifth of the
- *  bar, so the tabs spread edge to edge on web and on the phone. */
+ *  The gap on the right (2026-11-30): it was NEVER the tab sizing.
+ *  The bar has SEVEN routes, not five — Vault and Swap are hidden
+ *  routes (tabBarButton null) that still take a flex:1 slot each in
+ *  the tab bar, because this version of the tab bar renders an empty
+ *  wrapper View around a null button. The five visible tabs therefore
+ *  occupied only 5/7 of the bar and the last 2/7 sat empty — exactly
+ *  the gap the user kept pointing at (measured: 103px pitch on a
+ *  720px bar, 7 x 103 = 721). The fix is tabBarItemStyle
+ *  display 'none' on the two hidden routes, so their slots collapse
+ *  and the five tabs share the whole bar. Do NOT "fix" the gap with
+ *  tabBarItemStyle flex — the items are already flex:1 by default. */
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   return (
@@ -41,10 +47,6 @@ export default function TabsLayout() {
         // icon, and at the 720px content width the long labels
         // ("Discover", "Settings") clip with an ellipsis.
         tabBarLabelPosition: 'below-icon',
-        // Every tab takes an equal fifth of the bar — without this the
-        // items stay content-width on web and bunch on the left,
-        // leaving an empty gap on the right of the menu.
-        tabBarItemStyle: { flex: 1 },
         tabBarStyle: {
           backgroundColor: '#fff',
           borderTopColor: COLORS.border,
@@ -97,8 +99,19 @@ export default function TabsLayout() {
           tabBarIcon: ({ focused }) => <TabIcon icon={SettingsIcon} active={focused} />,
         }}
       />
-      <Tabs.Screen name="vault" options={{ tabBarButton: () => null }} />
-      <Tabs.Screen name="swap" options={{ tabBarButton: () => null }} />
+      {/* Hidden routes: no tab, AND no space in the bar. tabBarButton
+          null alone is not enough — the tab bar still renders an empty
+          flex:1 wrapper for the route, which ate 2/7 of the bar and
+          left the gap on the right. display 'none' collapses the slot
+          entirely; the routes stay reachable by router.push. */}
+      <Tabs.Screen
+        name="vault"
+        options={{ tabBarButton: () => null, tabBarItemStyle: { display: 'none' } }}
+      />
+      <Tabs.Screen
+        name="swap"
+        options={{ tabBarButton: () => null, tabBarItemStyle: { display: 'none' } }}
+      />
     </Tabs>
   );
 }
