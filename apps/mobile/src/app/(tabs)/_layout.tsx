@@ -62,7 +62,7 @@ export default function TabsLayout() {
           shadowRadius: 16,
           width: '100%',
         },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
+        tabBarLabelStyle: { fontSize: 11, fontWeight: '700', marginTop: 2 },
       }}
     >
       <Tabs.Screen
