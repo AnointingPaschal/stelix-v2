@@ -62,7 +62,7 @@ export default function TabsLayout() {
           borderRadius: 28,
           borderTopWidth: 0,
           elevation: 12,
-          height: 64 + insets.bottom,
+          height: 68 + insets.bottom,
           marginBottom: 8,
           marginHorizontal: 'auto',
           maxWidth: 720,
@@ -73,7 +73,15 @@ export default function TabsLayout() {
           shadowRadius: 20,
           width: '100%',
         },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '700', marginTop: 2 },
+        // The 6px gap is deliberate: the tab item stacks icon + label
+        // with 5px item padding (bottom-tabs tabVerticalUiKit), so the
+        // content is pill 32 + gap 6 + label ~13 = 51px in a 52px
+        // slot (68 - 6 paddingBottom - 10 item padding). The old 2px
+        // gap left the pill's mint glow (radius 8 at the time)
+        // washing over the top of the letters — see TabIcon. Keep
+        // the gap and the bar height in step, and keep AppShell
+        // BottomNav identical.
+        tabBarLabelStyle: { fontSize: 11, fontWeight: '700', marginTop: 6 },
       }}
     >
       <Tabs.Screen

@@ -91,12 +91,30 @@ describe('AppShell exports', () => {
     for (const icon of ['Home', 'ArrowLeftRight', 'Compass', 'History', 'Settings as SettingsIcon']) {
       expect(text).toContain(icon);
     }
-    expect(text).toMatch(/height:\s*64 \+ insets\.bottom/);
+    expect(text).toMatch(/height:\s*68 \+ insets\.bottom/);
     expect(text).toMatch(/paddingBottom:\s*6 \+ insets\.bottom/);
     expect(text).toContain('COLORS.navy');
     expect(text).toContain('COLORS.textMuted');
     expect(text).toContain('usePathname()');
     expect(text).toContain("router.push(route)");
+  });
+
+  it('the active pill never touches its label: 6px gap on both bars, tight mint glow (2026-11-30)', () => {
+    // The 2026-11-30 menu redesign shipped a 2px label gap and a
+    // radius-8 mint glow; the glow's blur spread ~10px below the
+    // pill and washed over the top of the active label's letters
+    // (browser proof 18d85211). The pill box itself never touched
+    // the label — the shadow did. Pin both numbers so the class
+    // cannot regress silently: gap 6px > glow reach ~5px.
+    const shell = src(SHELL);
+    expect(shell).toMatch(/navLabel:\s*\{\s*fontSize:\s*11,\s*fontWeight:\s*'700',\s*marginTop:\s*6\s*\}/);
+    const tabs = src('src/app/(tabs)/_layout.tsx');
+    expect(tabs).toMatch(/tabBarLabelStyle:\s*\{\s*fontSize:\s*11,\s*fontWeight:\s*'700',\s*marginTop:\s*6\s*\}/);
+    expect(tabs).toMatch(/height:\s*68 \+ insets\.bottom/);
+    const icon = src('src/components/TabIcon.tsx');
+    expect(icon).toMatch(/shadowRadius:\s*4/);
+    expect(icon).toMatch(/shadowOffset:\s*\{\s*height:\s*1,\s*width:\s*0\s*\}/);
+    expect(icon).toMatch(/shadowOpacity:\s*0\.35/);
   });
 
   it('AppShell never mentions the admin, sync or infrastructure to the user', () => {

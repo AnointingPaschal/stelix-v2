@@ -91,7 +91,7 @@ describe('safe-area audit: chrome around the screens', () => {
 
   it('the bottom tab bar height and padding grow with insets.bottom', () => {
     const text = fs.readFileSync(path.join(APP, '(tabs)', '_layout.tsx'), 'utf8');
-    expect(text).toMatch(/height:\s*64 \+ insets\.bottom/);
+    expect(text).toMatch(/height:\s*68 \+ insets\.bottom/);
     expect(text).toMatch(/paddingBottom:\s*6 \+ insets\.bottom/);
   });
 

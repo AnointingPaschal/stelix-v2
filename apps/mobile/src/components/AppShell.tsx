@@ -165,7 +165,7 @@ const TABS = [
 ] as const;
 
 /** Bottom nav for stack screens — the same 5 tabs, icons, labels,
- *  colours and height (64 + safe-area insets) as the native tab bar
+ *  colours and height (68 + safe-area insets) as the native tab bar
  *  in (tabs)/_layout.tsx. Icons go through the shared TabIcon (solid
  *  navy pill on the active tab), so the nav never changes its look
  *  between tab and stack screens. Highlights the current route.
@@ -173,7 +173,10 @@ const TABS = [
  *  Floating rounded bar: fully rounded corners, a soft shadow, and
  *  an 8px lift off the bottom edge — the same treatment as the native
  *  tab bar, so the two match exactly. Labels are single-line and
- *  never clip. */
+ *  never clip. The 6px label gap matches the native bar (see
+ *  (tabs)/_layout.tsx and TabIcon): the pill's mint glow reaches
+ *  ~5px below the pill, inside the gap, so it never washes over
+ *  the letters. */
 export function BottomNav() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
@@ -182,7 +185,7 @@ export function BottomNav() {
   const norm = pathname.replace(/\/\([^)]+\)/g, '') || '/';
 
   return (
-    <View style={[styles.nav, { height: 64 + insets.bottom, paddingBottom: 6 + insets.bottom, marginBottom: 8 }]}>
+    <View style={[styles.nav, { height: 68 + insets.bottom, paddingBottom: 6 + insets.bottom, marginBottom: 8 }]}>
       {TABS.map(({ label, route, icon: Icon }) => {
         const active = norm === route.replace('/(tabs)', '') || (label === 'Home' && norm === '/');
         const color = active ? COLORS.navy : COLORS.textMuted;
@@ -241,7 +244,7 @@ const styles = StyleSheet.create({
     shadowRadius: 20,
     width: '100%',
   },
-  navLabel: { fontSize: 11, fontWeight: '700', marginTop: 3 },
+  navLabel: { fontSize: 11, fontWeight: '700', marginTop: 6 },
   navTab: { alignItems: 'center', flex: 1, justifyContent: 'center' },
   netPill: {
     alignItems: 'center',

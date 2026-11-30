@@ -14,7 +14,15 @@
  *  snapping — the same animation on both bars, since both render
  *  this component. The active pill also carries a subtle mint glow
  *  (mint shadow, low opacity) under the navy — the one place mint
- *  is allowed near the menu. */
+ *  is allowed near the menu. The glow is deliberately TIGHT
+ *  (radius 4, 1px down): the 2026-11-30 redesign shipped radius 8
+ *  / 2px down and the blur spread ~10px below the pill, washing
+ *  over the top of the label (which sits only 6px below) so the
+ *  pill appeared to cut the letters — the pill box itself never
+ *  touched them. With radius 4 the haze reaches ~5px below the
+ *  pill, inside the 6px label gap, at every point of the spring
+ *  (its overshoot is ~0.3px). Do not widen the glow or shrink the
+ *  gap without re-checking the label. */
 import { useEffect, useState } from 'react';
 import { Animated, StyleSheet } from 'react-native';
 import type { LucideIcon } from 'lucide-react-native';
@@ -51,8 +59,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.navy,
     elevation: 4,
     shadowColor: COLORS.mint,
-    shadowOffset: { height: 2, width: 0 },
+    shadowOffset: { height: 1, width: 0 },
     shadowOpacity: 0.35,
-    shadowRadius: 8,
+    shadowRadius: 4,
   },
 });
